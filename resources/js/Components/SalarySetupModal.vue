@@ -92,7 +92,7 @@ const hydrateRows = (rows = []) =>
         payroll_component_type_id: Number(r.payroll_component_type_id),
         name: String(r.name || ''),
         direction: String(r.direction || 'allowance'),
-        auto_current_amount: toNumber(r.current_amount),
+        auto_current_amount: toNumber(r.auto_current_amount ?? r.current_amount),
         current_amount: toNumber(r.current_amount),
         arrear_amount: toNumber(r.arrear_amount),
         can_override_current: r.can_override_current !== false,

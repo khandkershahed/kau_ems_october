@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\HistoricalSalaryImmutableException;
 use App\Models\SalaryGenerate;
 use App\Models\User;
+use App\Models\UserCategory;
 use App\Services\MonthlySalarySetupService;
 use App\Services\SalaryBillPostingService;
 use App\Services\SalaryCalculationService;
@@ -15,6 +16,7 @@ use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -93,7 +95,15 @@ final class SalaryEstimationWorkspaceController extends Controller
         };
     }
 
-    /** A single query builder is shared by the table, counts and cursor selection. */
+    private function filterByCategory(Builder $query, int $categoryId): void
+    {
+        // Use the same membership relation as the Dashboard's Workforce Classification.
+        $query->whereExists(UserCategory::query()->whereKey($categoryId)
+            ->whereHas('users', fn ($users) => $users->whereColumn('users.id', 'ep.user_id'))
+            ->toBase());
+    }
+
+    /** Build the directory filter for selection and report IDs. */
     private function directoryQuery(array $data, int $year, int $month, bool $withStatus = true)
     {
         // Duplicate profiles stay visible and are never silently used for payroll actions.
@@ -124,8 +134,7 @@ final class SalaryEstimationWorkspaceController extends Controller
         if (!empty($data['department_id'])) $query->where('ei.department_office_id', $data['department_id']);
         if (!empty($data['payroll_group_id'])) $query->where('ei.payroll_group_id', $data['payroll_group_id']);
         if (!empty($data['category_id'])) {
-            $query->whereExists(fn ($q) => $q->selectRaw('1')->from('user_user_categories as uc')
-                ->whereColumn('uc.user_id', 'ep.user_id')->where('uc.user_category_id', $data['category_id']));
+            $this->filterByCategory($query, (int) $data['category_id']);
         }
         if (!empty($data['employee_code'])) {
             $query->where('ep.employee_code', 'like', '%' . addcslashes($data['employee_code'], '%_\\') . '%');
@@ -269,13 +278,8 @@ final class SalaryEstimationWorkspaceController extends Controller
             $query->where('pgt_info.group_name', $designation);
         }
 
-        if ($categoryId !== null && Schema::hasTable('user_user_categories')) {
-            $query->whereExists(function ($q) use ($categoryId) {
-                $q->selectRaw('1')
-                    ->from('user_user_categories as uc')
-                    ->whereColumn('uc.user_id', 'ep.user_id')
-                    ->where('uc.user_category_id', $categoryId);
-            });
+        if ($categoryId !== null) {
+            $this->filterByCategory($query, $categoryId);
         }
 
         if ($search !== '') {

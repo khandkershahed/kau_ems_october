@@ -225,7 +225,7 @@ final class MonthlySalarySetupService
             $direction = self::classifyDirection($name);
             $sourceRows = $direction === 'allowance' ? $profileAdds : $profileDeds;
             $profileRow = self::matchProfileRow($sourceRows, $typeId, $name);
-            $canOverrideCurrent = !self::isStatutoryDeduction($name);
+            $canOverrideCurrent = $isMutableMonth && !self::isRevenueStamp($name);
             $hasRecurringDefault = $isMutableMonth && ($profileRow['recurring_default'] ?? false) === true;
             $autoCurrent = $hasRecurringDefault && self::isSpecialBenefit($name)
                 ? $this->evaluateProfileRow($profileRow, $effectiveBasic)
@@ -260,6 +260,7 @@ final class MonthlySalarySetupService
                 'payroll_component_type_id' => $typeId,
                 'name' => $name,
                 'direction' => $direction,
+                'auto_current_amount' => $autoCurrent,
                 'current_amount' => $currentAmount,
                 'arrear_amount' => $arrearAmount,
                 'total_amount' => $totalAmount,
@@ -382,7 +383,7 @@ final class MonthlySalarySetupService
             }
             $arrearAmount = round((float) $rawArrear, 2);
 
-            $ruleOverride = !self::isStatutoryDeduction($typeName) && (bool) ($item['rule_override'] ?? false);
+            $ruleOverride = !self::isRevenueStamp($typeName) && (bool) ($item['rule_override'] ?? false);
             $overrideCurrent = null;
             if ($ruleOverride) {
                 $rawOverride = $item['override_current_amount'] ?? $item['current_amount'] ?? null;
@@ -471,7 +472,6 @@ final class MonthlySalarySetupService
     {
         $profile = $this->loadProfile($user);
         $typeNames = PayrollComponentType::query()->pluck('name', 'id')->all();
-        $profileDeductions = self::safeNormalizeRows($profile->substractionObjects);
 
         $additions = [];
         $deductions = [];
@@ -499,8 +499,7 @@ final class MonthlySalarySetupService
 
             $isGpf = SalaryCalculationService::isGpf(['name' => $name]);
             if ($isGpf) {
-                $profileRow = self::matchProfileRow($profileDeductions, $typeId, $name);
-                $exempt = $this->isGpfExempt($profile, $profileRow);
+                $exempt = $this->isGpfExempt($profile);
                 $calcType = $exempt ? 'fixed' : 'percentage';
                 $amount = $exempt ? 0.0 : 10.0;
             } elseif (self::isRevenueStamp($name)) {
@@ -575,7 +574,8 @@ final class MonthlySalarySetupService
         }
 
         if (SalaryCalculationService::isGpf(['name' => $name])) {
-            if ($this->isGpfExempt($profile, $profileRow)) {
+            $historicalGpfRow = SalaryGenerationGuards::isMonthLocked($year, $month) ? $profileRow : null;
+            if ($this->isGpfExempt($profile, $historicalGpfRow)) {
                 return 0.00;
             }
             return SalaryCalculationService::gpfAmount($effectiveBasic * 0.10, $year, $month);
@@ -588,7 +588,7 @@ final class MonthlySalarySetupService
         return $this->evaluateProfileRow($profileRow, $effectiveBasic);
     }
 
-    private function isGpfExempt(EmployeeInfo $profile, ?array $profileGpfRow): bool
+    private function isGpfExempt(EmployeeInfo $profile, ?array $historicalGpfRow = null): bool
     {
         if ((bool) $profile->gpf_exempt) {
             return true;
@@ -599,15 +599,9 @@ final class MonthlySalarySetupService
             return true;
         }
 
-        if (
-            $profileGpfRow !== null
-            && strtolower((string) ($profileGpfRow['calcType'] ?? 'fixed')) === 'fixed'
-            && abs((float) ($profileGpfRow['amount'] ?? -1)) < 0.005
-        ) {
-            return true;
-        }
-
-        return false;
+        return $historicalGpfRow !== null
+            && strtolower((string) ($historicalGpfRow['calcType'] ?? 'fixed')) === 'fixed'
+            && abs((float) ($historicalGpfRow['amount'] ?? -1)) < 0.005;
     }
 
     private function evaluateProfileRow(?array $row, float $basic): float

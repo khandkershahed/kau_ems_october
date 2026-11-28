@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\EmployeeInfo;
 use App\Models\SalaryMonthlyComponentAdjustment;
 use App\Models\User;
+use App\Models\UserCategory;
 use App\Services\MonthlySalarySetupService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -450,14 +451,15 @@ final class PayrollStep05SalarySetupModalTest extends TestCase
         $december = $this->getJson($setupUrl.'?year=2026&month=12')->assertOk()->json();
         $this->assertSame($saved['allowances'], $november['allowances']);
         $this->assertSame($saved['deductions'], $november['deductions']);
-        foreach ([$november, $december] as $preview) {
+        foreach ([11 => $november, 12 => $december] as $month => $preview) {
             $allowances = collect($preview['allowances'])->keyBy('payroll_component_type_id');
             $deductions = collect($preview['deductions'])->keyBy('payroll_component_type_id');
             foreach ($recurringAmounts as $typeId => $amount) {
                 $this->assertEquals($amount, $allowances[$typeId]['current_amount']);
             }
-            $this->assertSame(5988.61, $deductions[16]['current_amount']);
-            $this->assertFalse($deductions[16]['rule_override']);
+            $this->assertSame(5988.61, $deductions[16]['auto_current_amount']);
+            $this->assertEquals($month === 11 ? 25.00 : 5988.61, $deductions[16]['current_amount']);
+            $this->assertSame($month === 11, $deductions[16]['rule_override']);
             $this->assertSame(60.25, $deductions[17]['current_amount']);
             $this->assertEquals(10.00, $deductions[19]['current_amount']);
             $this->assertFalse($deductions[19]['rule_override']);
@@ -575,6 +577,50 @@ final class PayrollStep05SalarySetupModalTest extends TestCase
             'Suspend' => 1,
             'Temporary' => 1,
         ], collect($adHoc['filterOptions']['employee_types'])->pluck('count', 'value')->all());
+    }
+
+    public function test_category_filter_matches_dashboard_membership_for_active_and_inactive_profiles(): void
+    {
+        Schema::create('user_categories', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        Schema::create('user_user_categories', function (Blueprint $t) {
+            $t->unsignedBigInteger('user_id');
+            $t->unsignedBigInteger('user_category_id');
+        });
+
+        $profile = (array) DB::table('employee_infos')->where('id', 12)->first();
+        foreach ([13 => true, 14 => false, 15 => true] as $id => $active) {
+            DB::table('users')->insert(['id' => $id, 'name' => "Employee {$id}", 'isActive' => $active]);
+            DB::table('employee_infos')->insert(array_replace($profile, [
+                'id' => $id,
+                'user_id' => $id,
+                'employeeCode' => "200{$id}",
+                'jobStatus' => $id === 13 ? 'study_leave_with_pay' : 'permanent',
+            ]));
+        }
+        DB::table('user_categories')->insert([
+            ['id' => 1, 'name' => 'Officer'],
+            ['id' => 2, 'name' => 'Class 3'],
+        ]);
+        foreach ([12 => 1, 13 => 1, 14 => 1, 15 => 2] as $id => $categoryId) {
+            DB::table('user_user_categories')->insert(['user_id' => $id, 'user_category_id' => $categoryId]);
+        }
+
+        $url = '/dashboard/salary/estimation?year=2026&month=11&category_id=1';
+        $dashboard = UserCategory::withCount([
+            'users',
+            'users as active_users_count' => fn ($users) => $users->where('users.isActive', true),
+        ])->findOrFail(1);
+        $active = $this->actingAs($this->admin)->get($url)->assertOk()->viewData('page')['props'];
+        $this->assertSame($dashboard->active_users_count, $active['rows']['total']);
+        $this->assertSame([12, 13], array_column($active['exportRows'], 'user_id'));
+
+        $all = $this->get($url . '&employee_types[]=Permanent&employee_types[]=Study+Leave+With+Pay&employee_types[]=Inactive')
+            ->assertOk()->viewData('page')['props'];
+        $this->assertSame($dashboard->users_count, $all['rows']['total']);
+        $this->assertSame([12, 13, 14], array_column($all['exportRows'], 'user_id'));
     }
 
     private function seedApprovedFixation(): void
@@ -844,6 +890,39 @@ final class PayrollStep05SalarySetupModalTest extends TestCase
         $profile->update(['substractionObjects' => [$component('Income Tax', 300)]]);
         $novemberWithoutGpfRow = $setup->getSetupForEmployee($this->employee, 2026, 11);
         $this->assertSame($november['deductions'], $novemberWithoutGpfRow['deductions']);
+    }
+
+    public function test_monthly_gpf_ignores_legacy_zero_and_can_be_overridden_then_reset(): void
+    {
+        $profile = EmployeeInfo::findOrFail(12);
+        $profile->update([
+            'additionObjects' => [['name' => 'Basic Pay', 'calcType' => 'fixed', 'amount' => 28270.16]],
+            'substractionObjects' => [['name' => 'General Provident Fund', 'calcType' => 'fixed', 'amount' => 0]],
+        ]);
+        $current = $this->actingAs($this->admin);
+        $current->getJson('/salary-setup/12?year=2026&month=10')
+            ->assertOk()->assertJsonPath('deductions.1.current_amount', 0)
+            ->assertJsonPath('deductions.1.can_override_current', false);
+        $current->getJson('/salary-setup/12?year=2026&month=11')
+            ->assertOk()->assertJsonPath('deductions.1.current_amount', 2827.02)
+            ->assertJsonPath('deductions.1.can_override_current', true);
+
+        $payload = ['year' => 2026, 'month' => 11, 'components' => [[
+            'payroll_component_type_id' => 16,
+            'rule_override' => true,
+            'override_current_amount' => 2410.25,
+        ]]];
+        $current->postJson('/salary-setup/12/month', $payload)
+            ->assertOk()->assertJsonPath('deductions.1.current_amount', 2410.25)
+            ->assertJsonPath('deductions.1.auto_current_amount', 2827.02);
+        $current->getJson('/salary-setup/12?year=2026&month=12')
+            ->assertOk()->assertJsonPath('deductions.1.current_amount', 2827.02)
+            ->assertJsonPath('deductions.1.rule_override', false);
+
+        $payload['components'][0]['rule_override'] = false;
+        $current->postJson('/salary-setup/12/month', $payload)
+            ->assertOk()->assertJsonPath('deductions.1.current_amount', 2827.02);
+        $this->assertSame(0, $profile->fresh()->substractionObjects[0]['amount']);
     }
 
     public function test_november_applies_the_verified_ad_hoc_and_gpf_exceptions(): void
