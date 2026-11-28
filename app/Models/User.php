@@ -49,6 +49,18 @@ class User extends Authenticatable
         ];
     }
 
+    public static function isPlaceholderEmail(?string $email): bool
+    {
+        return preg_match('/^emp[_-]?\d+(?:[_-]\d+)?@kau\.(?:ac|edu)\.bd$/i', trim((string) $email)) === 1;
+    }
+
+    public static function hasDeliverableEmail(?string $email): bool
+    {
+        $email = trim((string) $email);
+
+        return filter_var($email, FILTER_VALIDATE_EMAIL) !== false && ! self::isPlaceholderEmail($email);
+    }
+
     protected static function booted()
     {
         static::deleting(function ($user) {

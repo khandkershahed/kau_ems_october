@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\HistoricalSalaryImmutableException;
+use App\Mail\SalaryBillReviewMail;
 use App\Models\SalaryGenerate;
 use App\Models\User;
 use App\Models\UserCategory;
@@ -10,6 +11,7 @@ use App\Services\MonthlySalarySetupService;
 use App\Services\SalaryBillPostingService;
 use App\Services\SalaryCalculationService;
 use App\Services\SalaryGenerationGuards;
+use App\Services\SalaryOfficialReportSource;
 use App\Services\SalaryWorkflowRosterService;
 use App\Services\SalaryFinancialSourceFingerprint;
 use Carbon\CarbonImmutable;
@@ -19,6 +21,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -398,6 +401,7 @@ final class SalaryEstimationWorkspaceController extends Controller
                 'profile_count' => (int) $row->profile_count,
                 'name' => (string) $row->name,
                 'email' => $row->email,
+                'has_valid_email' => $this->validBillEmail($row->email) !== null,
                 'is_active' => (bool) $row->is_active,
                 'job_status' => $row->job_status,
                 'employee_type' => $this->mapJobStatusToLabel($row->job_status) ?? 'Permanent',
@@ -525,6 +529,161 @@ final class SalaryEstimationWorkspaceController extends Controller
             'isLocked' => $isLocked,
             'filters' => $filters,
             'filterOptions' => $filterOptions,
+        ]);
+    }
+
+    public function sendEmployeeBillEmail(Request $request, int $userId): JsonResponse
+    {
+        $this->hr($request);
+        [$year, $month] = $this->billEmailPeriod($request);
+        $user = User::query()->whereHas('employeeInfo')->findOrFail($userId);
+        $email = $this->validBillEmail($user->email);
+        if ($email === null) {
+            throw ValidationException::withMessages(['email' => 'This employee has no valid email address.']);
+        }
+
+        try {
+            $mail = $this->salaryBillEmail($user, $year, $month);
+        } catch (DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        try {
+            Mail::to($email)->send($mail);
+        } catch (Throwable $e) {
+            report($e);
+
+            return response()->json(['message' => 'The mail server could not send the salary bill email.'], 502);
+        }
+
+        return response()->json(['message' => 'Salary bill email sent.', 'sent_count' => 1]);
+    }
+
+    public function sendBulkBillEmails(Request $request): JsonResponse
+    {
+        $this->hr($request);
+        [$year, $month] = $this->billEmailPeriod($request);
+        $data = $request->validate([
+            'userIds' => 'sometimes|required|array|min:1',
+            'userIds.*' => 'required|integer|min:1',
+            'category' => 'nullable|integer|min:1',
+            'category_id' => 'nullable|integer|min:1',
+            'search' => 'nullable|string|max:100',
+        ]);
+
+        $query = User::query()->whereHas('employeeInfo');
+        if (isset($data['userIds'])) {
+            $query->whereIntegerInRaw('id', $data['userIds']);
+        } else {
+            $query->where('isActive', 1);
+            $category = $data['category_id'] ?? $data['category'] ?? null;
+            if ($category !== null) {
+                $query->whereHas('userCategories', fn ($categories) => $categories->whereKey($category));
+            }
+            if (!empty($data['search'])) {
+                $term = '%'.addcslashes($data['search'], '%_\\').'%';
+                $query->where(fn ($users) => $users->where('name', 'like', $term)
+                    ->orWhere('email', 'like', $term)
+                    ->orWhereHas('employeeInfo', fn ($profiles) => $profiles->where('employeeCode', 'like', $term)));
+            }
+        }
+
+        $queued = 0;
+        $skipped = [];
+        $failed = [];
+        $start = now()->toImmutable();
+        $query->select(['id', 'name', 'email'])->chunkById(40, function ($users) use (
+            $year, $month, $start, &$queued, &$skipped, &$failed
+        ) {
+            foreach ($users as $user) {
+                $employee = ['user_id' => $user->id, 'name' => $user->name];
+                $email = $this->validBillEmail($user->email);
+                if ($email === null) {
+                    $skipped[] = $employee + ['reason' => 'Missing or invalid email address.'];
+                    continue;
+                }
+
+                try {
+                    $mail = $this->salaryBillEmail($user, $year, $month);
+                    // Space each group of 40 over an hour without holding an HTTP connection open.
+                    $mail->onConnection('database')->onQueue('salary-bill-emails')
+                        ->delay($start->addSeconds($queued * 90));
+                    Mail::to($email)->queue($mail);
+                    $queued++;
+                } catch (DomainException $e) {
+                    $failed[] = $employee + ['reason' => $e->getMessage()];
+                } catch (Throwable $e) {
+                    report($e);
+                    $failed[] = $employee + ['reason' => 'Unable to queue the salary bill email.'];
+                }
+            }
+        });
+
+        return response()->json([
+            'queued_count' => $queued,
+            'skipped' => $skipped,
+            'failed' => $failed,
+        ]);
+    }
+
+    private function billEmailPeriod(Request $request): array
+    {
+        $data = $request->validate([
+            'year' => 'required|integer|between:2020,2100',
+            'month' => 'required|integer|between:1,12',
+        ]);
+        $year = (int) $data['year'];
+        $month = (int) $data['month'];
+        SalaryGenerationGuards::assertMonthMutable($year, $month, 'emailed from this workspace');
+
+        return [$year, $month];
+    }
+
+    private function validBillEmail(?string $email): ?string
+    {
+        $email = trim((string) $email);
+
+        return User::hasDeliverableEmail($email) ? $email : null;
+    }
+
+    private function salaryBillEmail(User $user, int $year, int $month): SalaryBillReviewMail
+    {
+        $posted = SalaryGenerate::query()->where('user_id', $user->id)
+            ->where('salaryGenerationYear', $year)->where('monthId', $month)->limit(2)->get();
+        if ($posted->count() > 1) {
+            throw new DomainException('Multiple posted bills exist for this employee and month.');
+        }
+        if ($bill = $posted->first()) {
+            $bill->setRelation('user', $user);
+            $source = app(SalaryOfficialReportSource::class)->fromPostedBill($bill);
+        } else {
+            $setup = app(MonthlySalarySetupService::class)->getSetupForEmployee($user, $year, $month);
+            $lines = static fn (array $rows) => array_map(static fn (array $row) => [
+                'title' => $row['name'],
+                'current' => (float) $row['current_amount'],
+                'arrear' => (float) $row['arrear_amount'],
+                'total' => (float) $row['total_amount'],
+            ], $rows);
+            $source = [
+                'name' => $user->name,
+                'allowances' => $lines($setup['allowances']),
+                'deductions' => $lines($setup['deductions']),
+                'gross' => $setup['total_allowances'],
+                'total_deductions' => $setup['total_deductions'],
+                'net' => $setup['net_payable'],
+            ];
+        }
+
+        return new SalaryBillReviewMail(null, [
+            'name' => $source['name'],
+            'allowances' => $source['allowances'],
+            'deductions' => $source['deductions'],
+            'gross' => $source['gross'],
+            'total_deductions' => $source['total_deductions'],
+            'net' => $source['net'],
+            'year' => $year,
+            'month' => $month,
+            'posted' => $bill !== null,
         ]);
     }
 

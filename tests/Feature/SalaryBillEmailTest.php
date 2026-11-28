@@ -1,0 +1,280 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Exceptions\HistoricalSalaryImmutableException;
+use App\Mail\SalaryBillReviewMail;
+use App\Models\SalaryGenerate;
+use App\Models\User;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Mail\SendQueuedMailable;
+use Illuminate\Pipeline\Pipeline;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
+use Tests\TestCase;
+
+final class SalaryBillEmailTest extends TestCase
+{
+    private const NOVEMBER = ['year' => 2026, 'month' => 11];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertSame('sqlite', config('database.default'));
+        $this->assertSame(':memory:', DB::connection()->getDatabaseName());
+        Mail::fake();
+
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->string('email')->unique();
+            $table->boolean('isActive')->default(true);
+        });
+        $migration = require database_path('migrations/2026_11_28_000001_make_users_email_nullable.php');
+        $migration->up();
+        Schema::create('employee_infos', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id');
+            $table->string('employeeCode');
+            $table->string('jobStatus')->default('permanent');
+            $table->json('additionObjects')->nullable();
+        });
+        Schema::create('payroll_component_types', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+        });
+        Schema::create('salary_monthly_component_adjustments', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id');
+            $table->integer('year');
+            $table->integer('month');
+            $table->foreignId('payroll_component_type_id');
+            $table->decimal('arrear_amount', 12, 2);
+        });
+        Schema::create('salary_generates', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('user_id');
+            $table->integer('monthId');
+            $table->integer('salaryGenerationYear');
+            $table->string('name');
+            $table->string('designation');
+            $table->string('reviewStatus')->default('pending');
+            $table->json('salaryAllowanceCalcObject');
+            $table->json('salaryDeductionCalcObject');
+            $table->decimal('totalAllowance', 12, 2);
+            $table->decimal('totalDeduction', 12, 2);
+            $table->decimal('salaryTotal', 12, 2);
+            $table->timestamps();
+        });
+
+        DB::table('users')->insert([
+            ['id' => 1, 'name' => 'Payroll Operator', 'email' => 'operator@example.test'],
+            ['id' => 2, 'name' => 'Test Employee', 'email' => 'employee@example.test'],
+            ['id' => 3, 'name' => 'Test Employee Missing Email', 'email' => null],
+            ['id' => 4, 'name' => 'Test Employee Invalid Email', 'email' => 'invalid'],
+            ['id' => 5, 'name' => 'Test Employee Placeholder AC', 'email' => 'emp30133@kau.ac.bd'],
+            ['id' => 6, 'name' => 'Test Employee Placeholder EDU', 'email' => 'emp_20082@kau.edu.bd'],
+            ['id' => 7, 'name' => 'Test Non-Employee', 'email' => 'emp-500_2@kau.ac.bd'],
+        ]);
+        foreach ([2, 3, 4, 5, 6] as $id) {
+            DB::table('employee_infos')->insert([
+                'user_id' => $id,
+                'employeeCode' => "TEST-{$id}",
+                'additionObjects' => json_encode([['name' => 'Basic Pay', 'calcType' => 'fixed', 'amount' => 2000]]),
+            ]);
+        }
+        DB::table('payroll_component_types')->insert([
+            ['id' => 1, 'name' => 'Basic Pay'],
+            ['id' => 2, 'name' => 'Revenue Stamp'],
+        ]);
+        foreach ([1 => 75, 2 => 5] as $typeId => $amount) {
+            DB::table('salary_monthly_component_adjustments')->insert(self::NOVEMBER + [
+                'user_id' => 2, 'payroll_component_type_id' => $typeId, 'arrear_amount' => $amount,
+            ]);
+        }
+        $this->actingAs(User::findOrFail(1));
+    }
+
+    public function test_sends_the_live_draft_with_itemized_november_arrears(): void
+    {
+        $this->postJson(route('salary-estimation.bill-emails.send', 2), self::NOVEMBER)
+            ->assertOk()->assertJsonPath('sent_count', 1);
+
+        Mail::assertSent(SalaryBillReviewMail::class, function (SalaryBillReviewMail $mail) {
+            $this->assertTrue($mail->hasTo('employee@example.test'));
+            $this->assertStringContainsString('Draft Bill for Verification - November 2026', $mail->envelope()->subject);
+            $mail->assertSeeInHtml('Basic Pay')
+                ->assertSeeInHtml('75.00')
+                ->assertSeeInHtml('Revenue Stamp')
+                ->assertSeeInHtml('5.00')
+                ->assertSeeInHtml('Net Payable (BDT) 2,060.00');
+
+            return true;
+        });
+        $this->assertDatabaseCount('salary_generates', 0);
+    }
+
+    public function test_sends_the_frozen_posted_bill_for_a_later_month(): void
+    {
+        $posted = $this->postedBill(12);
+
+        $this->postJson(route('salary-estimation.bill-emails.send', 2), ['year' => 2026, 'month' => 12])
+            ->assertOk();
+
+        Mail::assertSent(SalaryBillReviewMail::class, function (SalaryBillReviewMail $mail) {
+            $mail->assertSeeInHtml('Posted Salary Bill - December 2026')
+                ->assertSeeInHtml('1,234.00')
+                ->assertSeeInHtml('Net Payable (BDT) 1,224.00')
+                ->assertDontSeeInHtml('Arrear (BDT)')
+                ->assertDontSeeInHtml('Draft Bill for Verification');
+
+            return true;
+        });
+        $this->assertSame($posted->getAttributes(), $posted->fresh()->getAttributes());
+    }
+
+    public function test_bulk_queues_valid_employees_and_reports_missing_or_invalid_addresses(): void
+    {
+        $this->postJson(route('salary-estimation.bill-emails.bulk'), self::NOVEMBER + ['search' => 'Test Employee'])
+            ->assertOk()->assertJsonPath('queued_count', 1)
+            ->assertJsonPath('skipped.0.user_id', 3)->assertJsonPath('skipped.1.user_id', 4)
+            ->assertJsonPath('skipped.2.user_id', 5)->assertJsonPath('skipped.3.user_id', 6)
+            ->assertJsonCount(4, 'skipped')
+            ->assertJsonCount(0, 'failed');
+
+        Mail::assertQueuedCount(1);
+        Mail::assertQueued(SalaryBillReviewMail::class, fn (SalaryBillReviewMail $mail) =>
+            $mail->hasTo('employee@example.test')
+            && $mail->connection === 'database'
+            && $mail->queue === 'salary-bill-emails');
+        Mail::assertNothingSent();
+    }
+
+    public function test_single_send_rejects_invalid_email(): void
+    {
+        foreach ([4, 5, 6] as $id) {
+            $this->postJson(route('salary-estimation.bill-emails.send', $id), self::NOVEMBER)
+                ->assertUnprocessable()->assertJsonValidationErrors('email');
+        }
+
+        Mail::assertNothingOutgoing();
+    }
+
+    public function test_cleanup_lists_active_and_inactive_placeholders_and_clears_them_only_with_apply(): void
+    {
+        DB::table('users')->where('id', 6)->update(['isActive' => false]);
+        DB::table('users')->where('id', 4)->update(['email' => 'EMP-42_7@KAU.EDU.BD']);
+
+        $this->artisan('kau:clean-placeholder-emails')
+            ->expectsTable(['User ID', 'Employee', 'Placeholder email', 'Status'], [
+                [4, 'Test Employee Invalid Email', 'EMP-42_7@KAU.EDU.BD', 'Active'],
+                [5, 'Test Employee Placeholder AC', 'emp30133@kau.ac.bd', 'Active'],
+                [6, 'Test Employee Placeholder EDU', 'emp_20082@kau.edu.bd', 'Inactive'],
+            ])
+            ->assertSuccessful();
+
+        $this->assertDatabaseHas('users', ['id' => 5, 'email' => 'emp30133@kau.ac.bd']);
+        $this->assertDatabaseHas('users', ['id' => 6, 'email' => 'emp_20082@kau.edu.bd']);
+
+        $this->artisan('kau:clean-placeholder-emails', ['--apply' => true])
+            ->expectsOutput('Cleared 3 placeholder employee email(s).')
+            ->assertSuccessful();
+
+        foreach ([4, 5, 6] as $id) {
+            $this->assertDatabaseHas('users', ['id' => $id, 'email' => null]);
+        }
+        $this->assertDatabaseHas('users', ['id' => 2, 'email' => 'employee@example.test']);
+        $this->assertDatabaseHas('users', ['id' => 7, 'email' => 'emp-500_2@kau.ac.bd']);
+
+        $this->artisan('kau:clean-placeholder-emails', ['--apply' => true])
+            ->expectsOutput('Cleared 0 placeholder employee email(s).')
+            ->assertSuccessful();
+    }
+
+    public function test_the_queue_releases_salary_bill_emails_for_two_minutes_when_the_hourly_limit_is_hit(): void
+    {
+        $limiter = RateLimiter::limiter('salary-bill-emails');
+        $this->assertSame(45, $limiter(null)->maxAttempts);
+        $this->assertSame(3600, $limiter(null)->decaySeconds);
+        config(['mail.salary_bill_hourly_limit' => 1]);
+        Queue::fake();
+
+        $mail = (new SalaryBillReviewMail(null))->onQueue('salary-bill-emails');
+        $mail->queue(Queue::getFacadeRoot());
+        $payload = serialize(Queue::pushed(SendQueuedMailable::class)->sole());
+        $handled = 0;
+        $send = function (SendQueuedMailable $job) use (&$handled) {
+            app(Pipeline::class)->send($job)->through($job->middleware)->then(function () use (&$handled) {
+                $handled++;
+            });
+        };
+
+        $first = unserialize($payload)->withFakeQueueInteractions();
+        $send($first);
+        $this->assertSame(1, $handled);
+        $first->assertNotReleased();
+
+        $second = unserialize($payload)->withFakeQueueInteractions();
+        $send($second);
+        $this->assertSame(1, $handled);
+        $second->assertReleased(120);
+        $this->assertGreaterThan(now()->addHour(), $second->retryUntil());
+
+        $this->travel(1)->hours();
+        $third = unserialize($payload)->withFakeQueueInteractions();
+        $send($third);
+        $this->assertSame(2, $handled);
+        $third->assertNotReleased();
+    }
+
+    public function test_bulk_queues_a_posted_bill_and_a_draft_with_spaced_delivery(): void
+    {
+        $this->postedBill(11);
+        DB::table('users')->where('id', 3)->update(['email' => 'draft@example.test']);
+
+        $this->postJson(route('salary-estimation.bill-emails.bulk'), self::NOVEMBER + ['userIds' => [2, 2, 3]])
+            ->assertOk()->assertJsonPath('queued_count', 2)->assertJsonCount(0, 'skipped');
+
+        [$posted, $draft] = Mail::queued(SalaryBillReviewMail::class)->all();
+        $this->assertTrue($posted->hasTo('employee@example.test'));
+        $this->assertTrue($draft->hasTo('draft@example.test'));
+        $this->assertSame(90, $draft->delay->getTimestamp() - $posted->delay->getTimestamp());
+        $posted->assertSeeInHtml('Posted Salary Bill - November 2026');
+        $draft->assertSeeInHtml('Draft Bill for Verification - November 2026');
+    }
+
+    public function test_historical_bills_remain_untouched_and_immutable(): void
+    {
+        $posted = $this->postedBill(10);
+        $historical = ['year' => 2026, 'month' => 10];
+
+        $this->postJson(route('salary-estimation.bill-emails.send', 2), $historical)
+            ->assertUnprocessable()->assertJsonFragment(['status' => 422]);
+        $this->postJson(route('salary-estimation.bill-emails.bulk'), $historical + ['userIds' => [2]])
+            ->assertUnprocessable()->assertJsonFragment(['status' => 422]);
+
+        Mail::assertNothingOutgoing();
+        $this->assertSame($posted->getAttributes(), $posted->fresh()->getAttributes());
+        $this->expectException(HistoricalSalaryImmutableException::class);
+        $posted->update(['salaryTotal' => 1]);
+    }
+
+    private function postedBill(int $month): SalaryGenerate
+    {
+        return SalaryGenerate::create([
+            'user_id' => 2,
+            'name' => 'Test Employee',
+            'designation' => 'Test Designation',
+            'monthId' => $month,
+            'salaryGenerationYear' => 2026,
+            'salaryAllowanceCalcObject' => [['name' => 'Basic Pay', 'amount' => 1234]],
+            'salaryDeductionCalcObject' => [['name' => 'Revenue Stamp', 'amount' => 10]],
+            'totalAllowance' => 1234,
+            'totalDeduction' => 10,
+            'salaryTotal' => 1224,
+        ])->refresh();
+    }
+}

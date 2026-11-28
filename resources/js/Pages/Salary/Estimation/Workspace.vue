@@ -447,6 +447,61 @@ const rowsForExport = computed(() => {
     return source;
 });
 
+const sendingBillEmail = ref(false);
+const emailButtonTitle = (row) => {
+    if (props.isLocked) return 'Salary bill email is available from November 2026';
+    return row.has_valid_email ? 'Send Salary Bill Email' : 'Employee has no valid email address';
+};
+
+const sendEmployeeBillEmail = async (row) => {
+    if (props.isLocked || sendingBillEmail.value || !row.has_valid_email) return;
+    sendingBillEmail.value = true;
+    notice.value = '';
+    try {
+        await axios.post(route('salary-estimation.bill-emails.send', { userId: row.user_id }), {
+            year: props.year, month: props.month,
+        });
+        notice.value = `Salary bill email sent to ${row.name}.`;
+        noticeTone.value = 'success';
+    } catch (error) {
+        notice.value = error.response?.data?.message || 'Unable to send the salary bill email.';
+        noticeTone.value = 'error';
+    } finally {
+        sendingBillEmail.value = false;
+    }
+};
+
+const sendBulkBillEmails = async () => {
+    if (props.isLocked || sendingBillEmail.value || !rowsForExport.value.length) return;
+    const { year, month } = props;
+    const rows = rowsForExport.value;
+    const userIds = rows.map((row) => row.user_id);
+    const recipientCount = rows.filter((row) => row.has_valid_email).length;
+    const skippedCount = rows.length - recipientCount;
+    const scope = selectedIds.value.length ? 'selected employees' : 'all matching employees';
+    const confirmation = await Swal.fire({
+        title: 'Bulk Send Bill Emails',
+        text: `${periodLabel.value} · ${scope}. Recipients: ${recipientCount}. Skipped (missing or invalid email): ${skippedCount}.`,
+        icon: recipientCount ? 'question' : 'info',
+        showCancelButton: recipientCount > 0,
+        confirmButtonText: recipientCount ? 'Queue Bill Emails' : 'Close',
+    });
+    if (!confirmation.isConfirmed || !recipientCount || sendingBillEmail.value) return;
+
+    sendingBillEmail.value = true;
+    notice.value = '';
+    try {
+        const { data } = await axios.post(route('salary-estimation.bill-emails.bulk'), { year, month, userIds });
+        notice.value = `Salary bill emails queued: ${data.queued_count}. Skipped (missing or invalid email): ${data.skipped.length}. Failed to queue: ${data.failed.length}.`;
+        noticeTone.value = data.failed.length ? 'error' : 'success';
+    } catch (error) {
+        notice.value = error.response?.data?.message || 'Unable to queue salary bill emails.';
+        noticeTone.value = 'error';
+    } finally {
+        sendingBillEmail.value = false;
+    }
+};
+
 const exportingHorizontal = ref(false);
 
 const exportHorizontalBill = async (format) => {
@@ -840,6 +895,14 @@ const openNoteSummaryModal = async () => {
                                 <span v-if="loadingNoteSummary">Loading Summary...</span>
                                 <span v-else>Note &amp; Salary Summary</span>
                             </button>
+                            <button
+                                type="button"
+                                :disabled="isLocked || generating || sendingBillEmail || !rowsForExport.length"
+                                @click="sendBulkBillEmails"
+                                class="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:opacity-40"
+                            >
+                                Bulk Send Bill Emails
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -883,7 +946,7 @@ const openNoteSummaryModal = async () => {
                                 <th class="whitespace-nowrap px-2.5 py-2 text-right">Arrear</th>
                                 <th class="whitespace-nowrap px-2.5 py-2 text-right">Net Payable</th>
                                 <th class="whitespace-nowrap px-2.5 py-2 text-center">Status</th>
-                                <th class="sticky right-0 z-10 min-w-[7.25rem] whitespace-nowrap border-l border-slate-200 bg-slate-50 px-2.5 py-2 text-center">
+                                <th class="sticky right-0 z-10 min-w-36 whitespace-nowrap border-l border-slate-200 bg-slate-50 px-2.5 py-2 text-center">
                                     Action
                                 </th>
                             </tr>
@@ -970,7 +1033,7 @@ const openNoteSummaryModal = async () => {
                                         Pending
                                     </span>
                                 </td>
-                                <td class="sticky right-0 z-10 min-w-[7.25rem] whitespace-nowrap border-l border-slate-100 bg-white px-2.5 py-2 text-center group-hover:bg-slate-50">
+                                <td class="sticky right-0 z-10 min-w-36 whitespace-nowrap border-l border-slate-100 bg-white px-2.5 py-2 text-center group-hover:bg-slate-50">
                                     <div class="inline-flex items-center justify-center gap-1">
                                         <!-- 1. Profile Edit (Pencil Icon) -->
                                         <button
@@ -1011,6 +1074,19 @@ const openNoteSummaryModal = async () => {
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                                             </svg>
                                         </button>
+                                        <span class="inline-flex" :title="emailButtonTitle(row)">
+                                            <button
+                                                type="button"
+                                                :disabled="isLocked || generating || sendingBillEmail || !row.has_valid_email"
+                                                @click="sendEmployeeBillEmail(row)"
+                                                :aria-label="emailButtonTitle(row)"
+                                                class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-sky-700 transition hover:bg-sky-100 disabled:pointer-events-none disabled:opacity-40"
+                                            >
+                                                <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7zm1 0 8 6 8-6" />
+                                                </svg>
+                                            </button>
+                                        </span>
                                     </div>
                                 </td>
                             </tr>
