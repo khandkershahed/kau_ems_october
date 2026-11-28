@@ -603,8 +603,9 @@ final class SalaryEstimationWorkspaceController extends Controller
         $skipped = [];
         $failed = [];
         $start = now()->toImmutable();
+        $delaySeconds = (int) config('mail.salary_bill_delay_seconds', 20);
         $query->select(['id', 'name', 'email'])->chunkById(40, function ($users) use (
-            $year, $month, $subject, $customBody, $start, &$queued, &$skipped, &$failed
+            $year, $month, $subject, $customBody, $start, $delaySeconds, &$queued, &$skipped, &$failed
         ) {
             foreach ($users as $user) {
                 $employee = ['user_id' => $user->id, 'name' => $user->name];
@@ -616,9 +617,8 @@ final class SalaryEstimationWorkspaceController extends Controller
 
                 try {
                     $mail = $this->salaryBillEmail($user, $year, $month, $subject, $customBody);
-                    // Space each group of 40 over an hour without holding an HTTP connection open.
                     $mail->onConnection('database')->onQueue('salary-bill-emails')
-                        ->delay($start->addSeconds($queued * 90));
+                        ->delay($start->addSeconds($queued * $delaySeconds));
                     Mail::to($email)->queue($mail);
                     $queued++;
                 } catch (DomainException $e) {

@@ -244,7 +244,7 @@ final class SalaryBillEmailTest extends TestCase
     public function test_the_queue_releases_salary_bill_emails_for_two_minutes_when_the_hourly_limit_is_hit(): void
     {
         $limiter = RateLimiter::limiter('salary-bill-emails');
-        $this->assertSame(45, $limiter(null)->maxAttempts);
+        $this->assertSame(170, $limiter(null)->maxAttempts);
         $this->assertSame(3600, $limiter(null)->decaySeconds);
         config(['mail.salary_bill_hourly_limit' => 1]);
         Queue::fake();
@@ -292,7 +292,7 @@ final class SalaryBillEmailTest extends TestCase
         [$posted, $draft] = Mail::queued(SalaryBillReviewMail::class)->all();
         $this->assertTrue($posted->hasTo('employee@example.test'));
         $this->assertTrue($draft->hasTo('draft@example.test'));
-        $this->assertSame(90, $draft->delay->getTimestamp() - $posted->delay->getTimestamp());
+        $this->assertSame(20, $draft->delay->getTimestamp() - $posted->delay->getTimestamp());
         $this->assertSame('Bulk Bill for November, 2026', $posted->envelope()->subject);
         $this->assertSame('Bulk Bill for November, 2026', $draft->envelope()->subject);
         $posted->assertSeeInHtml('Dear Test Employee, review your November, 2026 salary bill.')
