@@ -4,6 +4,7 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import axios from 'axios';
 import Swal from 'sweetalert2';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
+import Modal from '@/Components/Modal.vue';
 import SalarySetupModal from '@/Components/SalarySetupModal.vue';
 import EditEmployeeProfileModal from '@/Pages/Employee/Modal/EditEmployeeProfileModal.vue';
 import SalaryBillPreviewModal from '@/Components/SalaryBillPreviewModal.vue';
@@ -448,54 +449,101 @@ const rowsForExport = computed(() => {
 });
 
 const sendingBillEmail = ref(false);
+const emailComposerOpen = ref(false);
+const emailComposerMode = ref('bulk');
+const emailComposerEmployee = ref(null);
+const emailComposerUserIds = ref([]);
+const emailComposerRecipients = ref(0);
+const emailComposerSkipped = ref(0);
+const emailComposerScope = ref('');
+const emailSubject = ref('');
+const emailBody = ref('');
+
+const monthNameLabel = computed(() => {
+    const m = months.find((item) => item.value === Number(props.month));
+    return m ? m.label : String(props.month);
+});
+
+const defaultEmailSubject = () => `Salary bill for the month of ${monthNameLabel.value}, ${props.year}`;
+const defaultEmailBody = () =>
+    'Dear {employee_name},\n\nPlease find below your salary bill for the month of {month_year}. If you have any queries or discrepancies regarding this bill, please contact the Finance & Accounts Office within 3 (three) working days.\n\nRegards,\nFinance & Accounts Office\nKhulna Agricultural University';
+
+const resetEmailComposerDefaults = () => {
+    emailSubject.value = defaultEmailSubject();
+    emailBody.value = defaultEmailBody();
+};
+
+const closeEmailComposer = () => {
+    if (sendingBillEmail.value) return;
+    emailComposerOpen.value = false;
+};
+
 const emailButtonTitle = (row) => {
     if (props.isLocked) return 'Salary bill email is available from November 2026';
     return row.has_valid_email ? 'Send Salary Bill Email' : 'Employee has no valid email address';
 };
 
-const sendEmployeeBillEmail = async (row) => {
+const openSingleEmailComposer = (row) => {
     if (props.isLocked || sendingBillEmail.value || !row.has_valid_email) return;
-    sendingBillEmail.value = true;
-    notice.value = '';
-    try {
-        await axios.post(route('salary-estimation.bill-emails.send', { userId: row.user_id }), {
-            year: props.year, month: props.month,
-        });
-        notice.value = `Salary bill email sent to ${row.name}.`;
-        noticeTone.value = 'success';
-    } catch (error) {
-        notice.value = error.response?.data?.message || 'Unable to send the salary bill email.';
-        noticeTone.value = 'error';
-    } finally {
-        sendingBillEmail.value = false;
-    }
+    emailComposerMode.value = 'single';
+    emailComposerEmployee.value = row;
+    emailComposerUserIds.value = [row.user_id];
+    emailComposerRecipients.value = 1;
+    emailComposerSkipped.value = 0;
+    emailComposerScope.value = `${row.name} (${row.email})`;
+    resetEmailComposerDefaults();
+    emailComposerOpen.value = true;
 };
 
-const sendBulkBillEmails = async () => {
+const openBulkEmailComposer = () => {
     if (props.isLocked || sendingBillEmail.value || !rowsForExport.value.length) return;
-    const { year, month } = props;
     const rows = rowsForExport.value;
-    const userIds = rows.map((row) => row.user_id);
     const recipientCount = rows.filter((row) => row.has_valid_email).length;
-    const skippedCount = rows.length - recipientCount;
-    const scope = selectedIds.value.length ? 'selected employees' : 'all matching employees';
-    const confirmation = await Swal.fire({
-        title: 'Bulk Send Bill Emails',
-        text: `${periodLabel.value} · ${scope}. Recipients: ${recipientCount}. Skipped (missing or invalid email): ${skippedCount}.`,
-        icon: recipientCount ? 'question' : 'info',
-        showCancelButton: recipientCount > 0,
-        confirmButtonText: recipientCount ? 'Queue Bill Emails' : 'Close',
-    });
-    if (!confirmation.isConfirmed || !recipientCount || sendingBillEmail.value) return;
+    emailComposerMode.value = 'bulk';
+    emailComposerEmployee.value = null;
+    emailComposerUserIds.value = rows.map((row) => row.user_id);
+    emailComposerRecipients.value = recipientCount;
+    emailComposerSkipped.value = rows.length - recipientCount;
+    emailComposerScope.value = selectedIds.value.length ? 'selected employees' : 'all matching employees';
+    resetEmailComposerDefaults();
+    emailComposerOpen.value = true;
+};
+
+const submitEmailComposer = async () => {
+    if (props.isLocked || sendingBillEmail.value || emailComposerRecipients.value === 0) return;
+
+    const { year, month } = props;
+    const subject = emailSubject.value.trim();
+    const custom_body = emailBody.value.trim();
 
     sendingBillEmail.value = true;
     notice.value = '';
     try {
-        const { data } = await axios.post(route('salary-estimation.bill-emails.bulk'), { year, month, userIds });
-        notice.value = `Salary bill emails queued: ${data.queued_count}. Skipped (missing or invalid email): ${data.skipped.length}. Failed to queue: ${data.failed.length}.`;
-        noticeTone.value = data.failed.length ? 'error' : 'success';
+        if (emailComposerMode.value === 'single' && emailComposerEmployee.value) {
+            const row = emailComposerEmployee.value;
+            await axios.post(route('salary-estimation.bill-emails.send', { userId: row.user_id }), {
+                year,
+                month,
+                subject,
+                custom_body,
+            });
+            notice.value = `Salary bill email sent to ${row.name}.`;
+            noticeTone.value = 'success';
+            emailComposerOpen.value = false;
+        } else {
+            const { data } = await axios.post(route('salary-estimation.bill-emails.bulk'), {
+                year,
+                month,
+                userIds: emailComposerUserIds.value,
+                subject,
+                custom_body,
+            });
+            notice.value = `Salary bill emails queued: ${data.queued_count}. Skipped (missing or invalid email): ${data.skipped.length}. Failed to queue: ${data.failed.length}.`;
+            noticeTone.value = data.failed.length ? 'error' : 'success';
+            emailComposerOpen.value = false;
+        }
     } catch (error) {
-        notice.value = error.response?.data?.message || 'Unable to queue salary bill emails.';
+        notice.value = error.response?.data?.message || 'Unable to send salary bill email(s).';
         noticeTone.value = 'error';
     } finally {
         sendingBillEmail.value = false;
@@ -898,7 +946,7 @@ const openNoteSummaryModal = async () => {
                             <button
                                 type="button"
                                 :disabled="isLocked || generating || sendingBillEmail || !rowsForExport.length"
-                                @click="sendBulkBillEmails"
+                                @click="openBulkEmailComposer"
                                 class="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:opacity-40"
                             >
                                 Bulk Send Bill Emails
@@ -1078,7 +1126,7 @@ const openNoteSummaryModal = async () => {
                                             <button
                                                 type="button"
                                                 :disabled="isLocked || generating || sendingBillEmail || !row.has_valid_email"
-                                                @click="sendEmployeeBillEmail(row)"
+                                                @click="openSingleEmailComposer(row)"
                                                 :aria-label="emailButtonTitle(row)"
                                                 class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-sky-700 transition hover:bg-sky-100 disabled:pointer-events-none disabled:opacity-40"
                                             >
@@ -1177,5 +1225,128 @@ const openNoteSummaryModal = async () => {
             :selection-scope-label="noteSummaryScopeLabel"
             @close="noteSummaryOpen = false"
         />
+
+        <!-- 5. Email Content Composer Modal (Single & Bulk Salary Bill Emails) -->
+        <Modal :show="emailComposerOpen" max-width="xl" @close="closeEmailComposer">
+            <div class="flex flex-col">
+                <div class="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+                    <div>
+                        <h2 class="text-base font-bold text-slate-900">
+                            {{ emailComposerMode === 'single' ? 'Send Salary Bill Email' : 'Bulk Send Salary Bill Emails' }}
+                        </h2>
+                        <p class="text-xs text-slate-500">
+                            {{ periodLabel }} · {{ emailComposerScope }}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        :disabled="sendingBillEmail"
+                        @click="closeEmailComposer"
+                        class="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-40"
+                        aria-label="Close email composer"
+                    >
+                        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+
+                <div class="space-y-4 px-5 py-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <span class="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                                <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
+                                Recipients: {{ emailComposerRecipients }}
+                            </span>
+                            <span
+                                class="inline-flex items-center gap-1.5 font-medium"
+                                :class="emailComposerSkipped > 0 ? 'text-amber-700' : 'text-slate-500'"
+                            >
+                                <span
+                                    class="h-2 w-2 rounded-full"
+                                    :class="emailComposerSkipped > 0 ? 'bg-amber-500' : 'bg-slate-300'"
+                                ></span>
+                                Skipped (missing/invalid email): {{ emailComposerSkipped }}
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            :disabled="sendingBillEmail"
+                            @click="resetEmailComposerDefaults"
+                            class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 disabled:opacity-40"
+                        >
+                            Reset Default
+                        </button>
+                    </div>
+
+                    <div
+                        v-if="emailComposerRecipients === 0"
+                        class="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800"
+                    >
+                        No employees in this selection have a valid email address. Update employee email addresses before sending.
+                    </div>
+
+                    <div>
+                        <label class="mb-1 block text-xs font-semibold text-slate-700" for="bill-email-subject">
+                            Subject
+                        </label>
+                        <input
+                            id="bill-email-subject"
+                            v-model="emailSubject"
+                            type="text"
+                            maxlength="255"
+                            :disabled="sendingBillEmail"
+                            class="w-full rounded-lg border-slate-300 text-xs text-slate-800 focus:border-indigo-500 focus:ring-indigo-500"
+                            placeholder="Salary bill for the month of November, 2026"
+                        />
+                    </div>
+
+                    <div>
+                        <label class="mb-1 block text-xs font-semibold text-slate-700" for="bill-email-body">
+                            Email Content
+                        </label>
+                        <textarea
+                            id="bill-email-body"
+                            v-model="emailBody"
+                            rows="6"
+                            maxlength="5000"
+                            :disabled="sendingBillEmail"
+                            class="w-full rounded-lg border-slate-300 text-xs leading-relaxed text-slate-800 focus:border-indigo-500 focus:ring-indigo-500"
+                        ></textarea>
+                        <p class="mt-1 text-[11px] text-slate-500">
+                            Placeholders supported: <code class="rounded bg-slate-100 px-1 py-0.5 text-slate-700">{employee_name}</code> and
+                            <code class="rounded bg-slate-100 px-1 py-0.5 text-slate-700">{month_year}</code>. The official bordered KAU Salary Bill table is automatically appended below this message.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+                    <button
+                        type="button"
+                        :disabled="sendingBillEmail"
+                        @click="closeEmailComposer"
+                        class="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                        Cancel
+                    </button>
+                    <button
+                        type="button"
+                        :disabled="sendingBillEmail || emailComposerRecipients === 0"
+                        @click="submitEmailComposer"
+                        class="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                        <span v-if="sendingBillEmail">
+                            {{ emailComposerMode === 'single' ? 'Sending...' : 'Queueing...' }}
+                        </span>
+                        <span v-else-if="emailComposerMode === 'single'">
+                            Send Salary Bill Email
+                        </span>
+                        <span v-else>
+                            Queue Bill Emails ({{ emailComposerRecipients }})
+                        </span>
+                    </button>
+                </div>
+            </div>
+        </Modal>
     </AuthenticatedLayout>
 </template>

@@ -105,16 +105,59 @@ final class SalaryBillEmailTest extends TestCase
 
         Mail::assertSent(SalaryBillReviewMail::class, function (SalaryBillReviewMail $mail) {
             $this->assertTrue($mail->hasTo('employee@example.test'));
-            $this->assertStringContainsString('Draft Bill for Verification - November 2026', $mail->envelope()->subject);
-            $mail->assertSeeInHtml('Basic Pay')
+            $this->assertSame('Salary bill for the month of November, 2026', $mail->envelope()->subject);
+            $mail->assertSeeInHtml('Khulna Agricultural University')
+                ->assertSeeInHtml('Salary Bill')
+                ->assertSeeInHtml('Draft Bill for Verification')
+                ->assertSeeInHtml('Service ID')
+                ->assertSeeInHtml('TEST-2')
+                ->assertSeeInHtml('2026-11')
+                ->assertSeeInHtml('Allowances')
+                ->assertSeeInHtml('Basic Pay')
                 ->assertSeeInHtml('75.00')
+                ->assertSeeInHtml('Gross Salary')
+                ->assertSeeInHtml('2,075.00')
+                ->assertSeeInHtml('Deductions')
                 ->assertSeeInHtml('Revenue Stamp')
                 ->assertSeeInHtml('5.00')
-                ->assertSeeInHtml('Net Payable (BDT) 2,060.00');
+                ->assertSeeInHtml('Total Deductions')
+                ->assertSeeInHtml('15.00')
+                ->assertSeeInHtml('Net Payable')
+                ->assertSeeInHtml('2,060.00')
+                ->assertSeeInHtml('In word:')
+                ->assertSeeInHtml('Taka Two Thousand Sixty only.')
+                ->assertSeeInHtml('Bank A/C:')
+                ->assertSeeInHtml('STAMP')
+                ->assertSeeInHtml('Signature of Employee')
+                ->assertSeeInHtml('border:1px solid #222')
+                ->assertSeeInHtml('Finance & Accounts Office');
 
             return true;
         });
         $this->assertDatabaseCount('salary_generates', 0);
+    }
+
+    public function test_sends_custom_subject_and_body_with_placeholder_interpolation(): void
+    {
+        $payload = self::NOVEMBER + [
+            'subject' => 'Custom Salary Notice - {month_year} ({employee_name})',
+            'custom_body' => "Hello {employee_name},\nPlease verify your {month_year} salary bill within 3 days.",
+        ];
+
+        $this->postJson(route('salary-estimation.bill-emails.send', 2), $payload)
+            ->assertOk()->assertJsonPath('sent_count', 1);
+
+        Mail::assertSent(SalaryBillReviewMail::class, function (SalaryBillReviewMail $mail) {
+            $this->assertSame('Custom Salary Notice - November, 2026 (Test Employee)', $mail->envelope()->subject);
+            $mail->assertSeeInHtml('Hello Test Employee,')
+                ->assertSeeInHtml('Please verify your November, 2026 salary bill within 3 days.')
+                ->assertSeeInHtml('Gross Salary')
+                ->assertSeeInHtml('Total Deductions')
+                ->assertSeeInHtml('Net Payable')
+                ->assertSeeInHtml('In word:');
+
+            return true;
+        });
     }
 
     public function test_sends_the_frozen_posted_bill_for_a_later_month(): void
@@ -125,10 +168,14 @@ final class SalaryBillEmailTest extends TestCase
             ->assertOk();
 
         Mail::assertSent(SalaryBillReviewMail::class, function (SalaryBillReviewMail $mail) {
-            $mail->assertSeeInHtml('Posted Salary Bill - December 2026')
+            $this->assertSame('Salary bill for the month of December, 2026', $mail->envelope()->subject);
+            $mail->assertSeeInHtml('2026-12')
                 ->assertSeeInHtml('1,234.00')
-                ->assertSeeInHtml('Net Payable (BDT) 1,224.00')
-                ->assertDontSeeInHtml('Arrear (BDT)')
+                ->assertSeeInHtml('Gross Salary')
+                ->assertSeeInHtml('Total Deductions')
+                ->assertSeeInHtml('Net Payable')
+                ->assertSeeInHtml('1,224.00')
+                ->assertSeeInHtml('Taka One Thousand Two Hundred Twenty Four only.')
                 ->assertDontSeeInHtml('Draft Bill for Verification');
 
             return true;
@@ -235,15 +282,23 @@ final class SalaryBillEmailTest extends TestCase
         $this->postedBill(11);
         DB::table('users')->where('id', 3)->update(['email' => 'draft@example.test']);
 
-        $this->postJson(route('salary-estimation.bill-emails.bulk'), self::NOVEMBER + ['userIds' => [2, 2, 3]])
+        $this->postJson(route('salary-estimation.bill-emails.bulk'), self::NOVEMBER + [
+            'userIds' => [2, 2, 3],
+            'subject' => 'Bulk Bill for {month_year}',
+            'custom_body' => 'Dear {employee_name}, review your {month_year} salary bill.',
+        ])
             ->assertOk()->assertJsonPath('queued_count', 2)->assertJsonCount(0, 'skipped');
 
         [$posted, $draft] = Mail::queued(SalaryBillReviewMail::class)->all();
         $this->assertTrue($posted->hasTo('employee@example.test'));
         $this->assertTrue($draft->hasTo('draft@example.test'));
         $this->assertSame(90, $draft->delay->getTimestamp() - $posted->delay->getTimestamp());
-        $posted->assertSeeInHtml('Posted Salary Bill - November 2026');
-        $draft->assertSeeInHtml('Draft Bill for Verification - November 2026');
+        $this->assertSame('Bulk Bill for November, 2026', $posted->envelope()->subject);
+        $this->assertSame('Bulk Bill for November, 2026', $draft->envelope()->subject);
+        $posted->assertSeeInHtml('Dear Test Employee, review your November, 2026 salary bill.')
+            ->assertDontSeeInHtml('Draft Bill for Verification');
+        $draft->assertSeeInHtml('Dear Test Employee Missing Email, review your November, 2026 salary bill.')
+            ->assertSeeInHtml('Draft Bill for Verification');
     }
 
     public function test_historical_bills_remain_untouched_and_immutable(): void

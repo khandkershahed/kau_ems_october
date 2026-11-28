@@ -536,6 +536,13 @@ final class SalaryEstimationWorkspaceController extends Controller
     {
         $this->hr($request);
         [$year, $month] = $this->billEmailPeriod($request);
+        $custom = $request->validate([
+            'subject' => 'nullable|string|max:255',
+            'custom_body' => 'nullable|string|max:5000',
+        ]);
+        $subject = isset($custom['subject']) && trim($custom['subject']) !== '' ? trim($custom['subject']) : null;
+        $customBody = isset($custom['custom_body']) && trim($custom['custom_body']) !== '' ? trim($custom['custom_body']) : null;
+
         $user = User::query()->whereHas('employeeInfo')->findOrFail($userId);
         $email = $this->validBillEmail($user->email);
         if ($email === null) {
@@ -543,7 +550,7 @@ final class SalaryEstimationWorkspaceController extends Controller
         }
 
         try {
-            $mail = $this->salaryBillEmail($user, $year, $month);
+            $mail = $this->salaryBillEmail($user, $year, $month, $subject, $customBody);
         } catch (DomainException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
@@ -569,7 +576,11 @@ final class SalaryEstimationWorkspaceController extends Controller
             'category' => 'nullable|integer|min:1',
             'category_id' => 'nullable|integer|min:1',
             'search' => 'nullable|string|max:100',
+            'subject' => 'nullable|string|max:255',
+            'custom_body' => 'nullable|string|max:5000',
         ]);
+        $subject = isset($data['subject']) && trim($data['subject']) !== '' ? trim($data['subject']) : null;
+        $customBody = isset($data['custom_body']) && trim($data['custom_body']) !== '' ? trim($data['custom_body']) : null;
 
         $query = User::query()->whereHas('employeeInfo');
         if (isset($data['userIds'])) {
@@ -593,7 +604,7 @@ final class SalaryEstimationWorkspaceController extends Controller
         $failed = [];
         $start = now()->toImmutable();
         $query->select(['id', 'name', 'email'])->chunkById(40, function ($users) use (
-            $year, $month, $start, &$queued, &$skipped, &$failed
+            $year, $month, $subject, $customBody, $start, &$queued, &$skipped, &$failed
         ) {
             foreach ($users as $user) {
                 $employee = ['user_id' => $user->id, 'name' => $user->name];
@@ -604,7 +615,7 @@ final class SalaryEstimationWorkspaceController extends Controller
                 }
 
                 try {
-                    $mail = $this->salaryBillEmail($user, $year, $month);
+                    $mail = $this->salaryBillEmail($user, $year, $month, $subject, $customBody);
                     // Space each group of 40 over an hour without holding an HTTP connection open.
                     $mail->onConnection('database')->onQueue('salary-bill-emails')
                         ->delay($start->addSeconds($queued * 90));
@@ -646,13 +657,23 @@ final class SalaryEstimationWorkspaceController extends Controller
         return User::hasDeliverableEmail($email) ? $email : null;
     }
 
-    private function salaryBillEmail(User $user, int $year, int $month): SalaryBillReviewMail
-    {
+    private function salaryBillEmail(
+        User $user,
+        int $year,
+        int $month,
+        ?string $subject = null,
+        ?string $customBody = null,
+    ): SalaryBillReviewMail {
         $posted = SalaryGenerate::query()->where('user_id', $user->id)
             ->where('salaryGenerationYear', $year)->where('monthId', $month)->limit(2)->get();
         if ($posted->count() > 1) {
             throw new DomainException('Multiple posted bills exist for this employee and month.');
         }
+
+        $profile = Schema::hasTable('employee_infos')
+            ? DB::table('employee_infos')->where('user_id', $user->id)->orderBy('id')->first()
+            : null;
+
         if ($bill = $posted->first()) {
             $bill->setRelation('user', $user);
             $source = app(SalaryOfficialReportSource::class)->fromPostedBill($bill);
@@ -671,11 +692,95 @@ final class SalaryEstimationWorkspaceController extends Controller
                 'gross' => $setup['total_allowances'],
                 'total_deductions' => $setup['total_deductions'],
                 'net' => $setup['net_payable'],
+                'pay_scale' => (string) ($setup['pay_scale'] ?? ''),
             ];
         }
 
+        $employeeCode = trim((string) ($source['employee_code'] ?? ''));
+        if ($employeeCode === '' && $profile && property_exists($profile, 'employeeCode')) {
+            $employeeCode = trim((string) ($profile->employeeCode ?? ''));
+        }
+
+        $designation = trim((string) ($source['designation'] ?? ''));
+        if (in_array(strtoupper($designation), ['', 'NOT RECORDED', 'N/A', '—'], true)) {
+            $designation = '';
+            if (
+                $profile
+                && property_exists($profile, 'payroll_group_id')
+                && $profile->payroll_group_id
+                && Schema::hasTable('payroll_groups')
+                && Schema::hasTable('payroll_group_types')
+            ) {
+                $designation = trim((string) (DB::table('payroll_groups as pg')
+                    ->join('payroll_group_types as pgt', 'pgt.id', '=', 'pg.payroll_group_type_id')
+                    ->where('pg.id', $profile->payroll_group_id)
+                    ->value('pgt.group_name') ?? ''));
+            }
+        }
+
+        $department = trim((string) ($source['department'] ?? ''));
+        if ($department === '' || $department === 'Current department unavailable') {
+            $department = '';
+            if (
+                $profile
+                && property_exists($profile, 'department_office_id')
+                && $profile->department_office_id
+                && Schema::hasTable('department_offices')
+            ) {
+                $department = trim((string) (DB::table('department_offices')
+                    ->where('id', $profile->department_office_id)
+                    ->value('name') ?? ''));
+            }
+        }
+
+        $payScale = trim((string) ($source['pay_scale'] ?? ''));
+        if (
+            $payScale === ''
+            && $profile
+            && property_exists($profile, 'pay_scale_id')
+            && $profile->pay_scale_id
+            && Schema::hasTable('pay_scales')
+        ) {
+            $payScale = trim((string) (DB::table('pay_scales')
+                ->where('id', $profile->pay_scale_id)
+                ->value('scale_name') ?? ''));
+        }
+
+        $incrementDate = ($profile && property_exists($profile, 'incrementDate'))
+            ? trim((string) ($profile->incrementDate ?? ''))
+            : '';
+
+        $bankAccountNumber = trim((string) ($source['bank_account_no'] ?? ''));
+        if ($bankAccountNumber === '' && Schema::hasTable('bank_accounts')) {
+            $bankAccountNumber = trim((string) (DB::table('bank_accounts')
+                ->where('user_id', $user->id)
+                ->orderByDesc('isSalaryAccount')
+                ->orderBy('id')
+                ->value('account_no') ?? ''));
+        }
+
+        $basic = $source['basic'] ?? null;
+        if ($basic === null) {
+            foreach ($source['allowances'] as $line) {
+                if (MonthlySalarySetupService::isBasicPay((string) ($line['title'] ?? ''))) {
+                    $basic = $line['current'] ?? $line['total'] ?? null;
+                    break;
+                }
+            }
+        }
+
+        $amountInWords = SalaryBillReviewMail::numberToWords((float) $source['net']);
+
         return new SalaryBillReviewMail(null, [
             'name' => $source['name'],
+            'employeeCode' => $employeeCode !== '' ? $employeeCode : 'N/A',
+            'designation' => $designation !== '' ? $designation : 'N/A',
+            'department' => $department !== '' ? $department : 'N/A',
+            'pay_scale' => $payScale !== '' ? $payScale : 'N/A',
+            'basic' => $basic,
+            'increment_date' => $incrementDate !== '' ? $incrementDate : 'N/A',
+            'bank_account_number' => $bankAccountNumber !== '' ? $bankAccountNumber : 'N/A',
+            'amount_in_words' => $amountInWords,
             'allowances' => $source['allowances'],
             'deductions' => $source['deductions'],
             'gross' => $source['gross'],
@@ -684,7 +789,7 @@ final class SalaryEstimationWorkspaceController extends Controller
             'year' => $year,
             'month' => $month,
             'posted' => $bill !== null,
-        ]);
+        ], $subject, $customBody);
     }
 
     /**
