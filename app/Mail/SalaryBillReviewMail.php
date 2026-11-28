@@ -5,16 +5,26 @@ namespace App\Mail;
 use App\Models\SalaryGenerate;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
+use Illuminate\Contracts\Queue\Factory as QueueFactory;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use RuntimeException;
+use Throwable;
 
 class SalaryBillReviewMail extends Mailable implements ShouldBeEncrypted
 {
     use Queueable, SerializesModels;
+
+    private ?int $deliveryLogId = null;
+
+    private bool $queuedForDelivery = false;
 
     public const DEFAULT_INTRO_TEMPLATE = "Dear {employee_name},\n\nPlease find below your salary bill for the month of {month_year}. If you have any queries or discrepancies regarding this bill, please contact the Finance & Accounts Office within 3 (three) working days.\n\nRegards,\nFinance & Accounts Office\nKhulna Agricultural University";
 
@@ -24,6 +34,110 @@ class SalaryBillReviewMail extends Mailable implements ShouldBeEncrypted
         public ?string $customSubject = null,
         public ?string $customBody = null,
     ) {
+    }
+
+    public function reuseDeliveryLog(int $id): void
+    {
+        $this->deliveryLogId = $id;
+    }
+
+    public function queue(QueueFactory $queue)
+    {
+        if (isset($this->delay)) {
+            return $this->later($this->delay, $queue);
+        }
+
+        try {
+            return parent::queue($queue);
+        } catch (Throwable $e) {
+            $this->failed($e);
+            throw $e;
+        }
+    }
+
+    public function later($delay, QueueFactory $queue)
+    {
+        try {
+            return parent::later($delay, $queue);
+        } catch (Throwable $e) {
+            $this->failed($e);
+            throw $e;
+        }
+    }
+
+    protected function newQueuedJob()
+    {
+        $this->queuedForDelivery = true;
+        $this->recordDelivery();
+
+        return parent::newQueuedJob();
+    }
+
+    public function send($mailer)
+    {
+        try {
+            $this->recordDelivery();
+            $sent = parent::send($mailer);
+            if ($sent === null && $this->deliveryLogId !== null) {
+                throw new RuntimeException('The mailer did not send the salary bill email.');
+            }
+
+            return $sent;
+        } catch (Throwable $e) {
+            if (! $this->queuedForDelivery) {
+                $this->failed($e);
+            }
+            throw $e;
+        }
+    }
+
+    public function buildViewData()
+    {
+        return parent::buildViewData() + ['salaryBillDeliveryLogId' => $this->deliveryLogId];
+    }
+
+    // SendQueuedMailable calls this when the worker permanently fails the job.
+    public function failed(Throwable $e): void
+    {
+        if ($this->deliveryLogId !== null) {
+            DB::table('salary_bill_email_logs')->where('id', $this->deliveryLogId)->where('status', 'queued')->update([
+                'status' => 'failed',
+                'failed_at' => now(),
+                'error_message' => Str::limit($e->getMessage(), 500),
+                'updated_at' => now(),
+            ]);
+        }
+    }
+
+    private function recordDelivery(): void
+    {
+        $recipient = $this->to[0]['address'] ?? null;
+        $userId = $this->workspaceBill['user_id'] ?? $this->salaryGenerate?->user_id;
+        if ($this->deliveryLogId !== null || $recipient === null || $userId === null) {
+            return;
+        }
+
+        $bill = $this->normalizedBillData();
+        $subjectTemplate = $this->resolvedSubjectTemplate();
+        $bodyTemplate = $this->customBody ?? ($this->workspaceBill['custom_body'] ?? null);
+        $now = now();
+
+        $this->deliveryLogId = DB::table('salary_bill_email_logs')->insertGetId([
+            'user_id' => $userId,
+            'employee_code' => in_array($bill['employee_code'], ['', 'N/A'], true) ? null : $bill['employee_code'],
+            'employee_name' => $bill['name'],
+            'recipient_email' => $recipient,
+            'salary_year' => $bill['year'],
+            'month_id' => $bill['month'],
+            'status' => 'queued',
+            'subject' => Str::substr($this->envelope()->subject, 0, 255),
+            'retry_templates' => $subjectTemplate !== null || $bodyTemplate !== null
+                ? Crypt::encrypt(['subject' => $subjectTemplate, 'body' => $bodyTemplate])
+                : null,
+            'queued_at' => $this->queuedForDelivery ? $now : null,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
     }
 
     public function middleware(): array

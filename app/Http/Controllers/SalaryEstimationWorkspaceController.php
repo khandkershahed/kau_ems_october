@@ -20,11 +20,13 @@ use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
+use Inertia\Response;
 use Throwable;
 
 /** PATCH 05: resumable, read-only estimation. NEVER creates bill or approves payroll. */
@@ -637,6 +639,144 @@ final class SalaryEstimationWorkspaceController extends Controller
         ]);
     }
 
+    public function emailDeliveryLogsPage(Request $request): Response
+    {
+        $this->hr($request);
+        $filters = $request->validate($this->emailDeliveryFilterRules());
+        $query = $this->emailDeliveryQuery($filters);
+        $counts = (clone $query)->selectRaw('status, COUNT(*) AS total')
+            ->groupBy('status')->pluck('total', 'status');
+
+        return Inertia::render('Reports/EmailDeliveryLogs', [
+            'filters' => $filters,
+            'summary' => [
+                'total' => $counts->sum(),
+                'sent' => (int) ($counts['sent'] ?? 0),
+                'pending' => (int) ($counts['queued'] ?? 0),
+                'failed' => (int) ($counts['failed'] ?? 0),
+            ],
+            'logs' => $query->orderByDesc('id')->paginate(50, [
+                'id', 'employee_code', 'employee_name', 'recipient_email', 'salary_year', 'month_id',
+                'status', 'queued_at', 'sent_at', 'failed_at', 'error_message',
+            ])->appends($filters),
+        ]);
+    }
+
+    public function resendEmailDeliveryLogs(Request $request): JsonResponse
+    {
+        $this->hr($request);
+        $data = $request->validate($this->emailDeliveryFilterRules() + $this->emailDeliveryIdRules());
+        $query = isset($data['ids'])
+            ? $this->emailDeliveryQuery([])->whereIntegerInRaw('id', $data['ids'])
+            : $this->emailDeliveryQuery($data);
+
+        $queued = 0;
+        $skipped = 0;
+        $start = now()->toImmutable();
+        $delaySeconds = (int) config('mail.salary_bill_delay_seconds', 20);
+        foreach ($query->where('status', 'failed')->lazyById(50) as $log) {
+            try {
+                SalaryGenerationGuards::assertMonthMutable($log->salary_year, $log->month_id, 'emailed from this workspace');
+                $user = User::query()->whereHas('employeeInfo')->find($log->user_id);
+                if ($user === null || $this->validBillEmail($user->email) !== $log->recipient_email) {
+                    $skipped++;
+                    continue;
+                }
+
+                $templates = $log->retry_templates === null ? [] : Crypt::decrypt($log->retry_templates);
+                $mail = $this->salaryBillEmail($user, $log->salary_year, $log->month_id, $templates['subject'] ?? null, $templates['body'] ?? null);
+                $mail->reuseDeliveryLog($log->id);
+                $mail->onConnection('database')->onQueue('salary-bill-emails')
+                    ->delay($start->addSeconds($queued * $delaySeconds));
+
+                $dispatched = DB::transaction(function () use ($log, $mail): bool {
+                    $claimed = DB::table('salary_bill_email_logs')->where('id', $log->id)
+                        ->where('status', 'failed')->update([
+                            'status' => 'queued',
+                            'subject' => mb_substr($mail->envelope()->subject, 0, 255),
+                            'queued_at' => now(),
+                            'sent_at' => null,
+                            'failed_at' => null,
+                            'error_message' => null,
+                            'updated_at' => now(),
+                        ]);
+                    if (! $claimed) {
+                        return false;
+                    }
+
+                    Mail::to($log->recipient_email)->queue($mail);
+
+                    return true;
+                });
+                $queued += (int) $dispatched;
+                $skipped += (int) ! $dispatched;
+            } catch (HistoricalSalaryImmutableException|DomainException $e) {
+                $skipped++;
+            } catch (Throwable $e) {
+                report($e);
+                $skipped++;
+            }
+        }
+
+        return response()->json(['queued_count' => $queued, 'skipped_count' => $skipped]);
+    }
+
+    public function bulkDeleteEmailDeliveryLogs(Request $request): JsonResponse
+    {
+        $this->hr($request);
+        $data = $request->validate($this->emailDeliveryFilterRules() + $this->emailDeliveryIdRules() + [
+            'older_than_days' => 'nullable|integer|between:1,36500',
+        ]);
+        $query = $this->emailDeliveryQuery([]);
+        if (isset($data['ids'])) {
+            $query->whereIntegerInRaw('id', $data['ids']);
+        } else {
+            if (array_filter($data, fn ($value) => $value !== null && $value !== '') === []) {
+                throw ValidationException::withMessages(['filters' => 'Choose at least one filter before clearing logs.']);
+            }
+            $query = $this->emailDeliveryQuery($data);
+            if (isset($data['older_than_days'])) {
+                $query->where('created_at', '<', now()->subDays((int) $data['older_than_days']));
+            }
+        }
+
+        return response()->json(['deleted_count' => $query->delete()]);
+    }
+
+    private function emailDeliveryFilterRules(): array
+    {
+        return [
+            'year' => 'nullable|integer|between:2020,2100',
+            'month' => 'nullable|integer|between:1,12',
+            'status' => 'nullable|in:queued,sent,failed',
+            'search' => 'nullable|string|max:100',
+        ];
+    }
+
+    private function emailDeliveryIdRules(): array
+    {
+        return ['ids' => 'sometimes|required|array|min:1|max:1000', 'ids.*' => 'required|integer|min:1|distinct'];
+    }
+
+    private function emailDeliveryQuery(array $filters): Builder
+    {
+        $query = DB::table('salary_bill_email_logs');
+        foreach (['year' => 'salary_year', 'month' => 'month_id', 'status' => 'status'] as $filter => $column) {
+            if (isset($filters[$filter])) {
+                $query->where($column, $filters[$filter]);
+            }
+        }
+        if (isset($filters['search']) && $filters['search'] !== '') {
+            $term = '%'.strtr(mb_strtolower($filters['search']), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $query->where(fn (Builder $rows) => $rows
+                ->whereRaw("LOWER(employee_code) LIKE ? ESCAPE '!'", [$term])
+                ->orWhereRaw("LOWER(employee_name) LIKE ? ESCAPE '!'", [$term])
+                ->orWhereRaw("LOWER(recipient_email) LIKE ? ESCAPE '!'", [$term]));
+        }
+
+        return $query;
+    }
+
     private function billEmailPeriod(Request $request): array
     {
         $data = $request->validate([
@@ -772,6 +912,7 @@ final class SalaryEstimationWorkspaceController extends Controller
         $amountInWords = SalaryBillReviewMail::numberToWords((float) $source['net']);
 
         return new SalaryBillReviewMail(null, [
+            'user_id' => $user->id,
             'name' => $source['name'],
             'employeeCode' => $employeeCode !== '' ? $employeeCode : 'N/A',
             'designation' => $designation !== '' ? $designation : 'N/A',

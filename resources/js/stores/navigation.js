@@ -225,6 +225,14 @@ export const useNavigationStore = defineStore('navigation', () => {
                     category: 'Reports',
                     keywords: ['reports', 'bank advice', 'salary bill sheet', 'salary summary', 'earn deduction', 'gpf statement', 'excel', 'pdf'],
                     description: 'Generate official Bank Advice, Salary Bills, GPF & Tax reports'
+                },
+                {
+                    title: 'Email Delivery Log',
+                    routeName: 'reports.email-delivery-logs.index',
+                    activePattern: 'reports.email-delivery-logs.*',
+                    category: 'Reports',
+                    keywords: ['salary bill email', 'delivery', 'sent', 'pending', 'failed', 'retry'],
+                    description: 'Review and retry salary bill email deliveries'
                 }
             ]
         },

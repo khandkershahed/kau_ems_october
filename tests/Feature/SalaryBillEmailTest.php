@@ -7,13 +7,18 @@ use App\Mail\SalaryBillReviewMail;
 use App\Models\SalaryGenerate;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Mail\MailManager;
 use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Pipeline\Pipeline;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
+use Inertia\Testing\AssertableInertia as Assert;
+use RuntimeException;
 use Tests\TestCase;
 
 final class SalaryBillEmailTest extends TestCase
@@ -34,6 +39,8 @@ final class SalaryBillEmailTest extends TestCase
             $table->boolean('isActive')->default(true);
         });
         $migration = require database_path('migrations/2026_11_28_000001_make_users_email_nullable.php');
+        $migration->up();
+        $migration = require database_path('migrations/2026_11_28_000002_create_salary_bill_email_logs_table.php');
         $migration->up();
         Schema::create('employee_infos', function (Blueprint $table) {
             $table->id();
@@ -315,6 +322,115 @@ final class SalaryBillEmailTest extends TestCase
         $this->assertSame($posted->getAttributes(), $posted->fresh()->getAttributes());
         $this->expectException(HistoricalSalaryImmutableException::class);
         $posted->update(['salaryTotal' => 1]);
+    }
+
+    public function test_real_sync_send_and_queued_job_record_delivery_and_terminal_failure(): void
+    {
+        config([
+            'mail.default' => 'array',
+            'mail.from' => ['address' => 'payroll@example.test', 'name' => 'Payroll'],
+        ]);
+        $manager = new MailManager($this->app);
+        Mail::swap($manager);
+        Queue::fake();
+
+        $this->postJson(route('salary-estimation.bill-emails.send', 2), self::NOVEMBER)->assertOk();
+        $this->assertDatabaseHas('salary_bill_email_logs', [
+            'id' => 1, 'user_id' => 2, 'employee_code' => 'TEST-2',
+            'recipient_email' => 'employee@example.test', 'status' => 'sent', 'queued_at' => null,
+        ]);
+        $this->assertNotNull(DB::table('salary_bill_email_logs')->where('id', 1)->value('sent_at'));
+
+        $this->postJson(route('salary-estimation.bill-emails.bulk'), self::NOVEMBER + ['userIds' => [2]])
+            ->assertOk()->assertJsonPath('queued_count', 1);
+        $successful = unserialize(serialize(Queue::pushed(SendQueuedMailable::class)->sole()));
+        $this->assertDatabaseHas('salary_bill_email_logs', ['id' => 2, 'status' => 'queued', 'sent_at' => null]);
+        $this->assertNotNull(DB::table('salary_bill_email_logs')->where('id', 2)->value('queued_at'));
+        $successful->handle($manager);
+        $this->assertDatabaseHas('salary_bill_email_logs', ['id' => 2, 'status' => 'sent', 'error_message' => null]);
+        $this->assertNotNull(DB::table('salary_bill_email_logs')->where('id', 2)->value('sent_at'));
+
+        $this->postJson(route('salary-estimation.bill-emails.bulk'), self::NOVEMBER + [
+            'userIds' => [2], 'subject' => 'Retry {month_year}', 'custom_body' => 'Original message for {employee_name}.',
+        ])->assertOk();
+        $failed = unserialize(serialize(Queue::pushed(SendQueuedMailable::class)->last()));
+        $failure = new RuntimeException('Transport refused the message.');
+        Event::listen(MessageSending::class, static fn () => throw $failure);
+        try {
+            $failed->handle($manager);
+            $this->fail('Expected the transport failure to propagate to the queue worker.');
+        } catch (RuntimeException $e) {
+            $this->assertSame($failure, $e);
+        }
+        $this->assertDatabaseHas('salary_bill_email_logs', ['id' => 3, 'status' => 'queued']);
+        $failed->failed($failure);
+        $this->assertDatabaseHas('salary_bill_email_logs', [
+            'id' => 3, 'status' => 'failed', 'error_message' => $failure->getMessage(),
+        ]);
+        $this->assertNotNull(DB::table('salary_bill_email_logs')->where('id', 3)->value('failed_at'));
+
+        $this->postJson(route('salary-estimation.bill-emails.send', 2), self::NOVEMBER)->assertStatus(502);
+        $this->assertDatabaseHas('salary_bill_email_logs', ['id' => 4, 'status' => 'failed', 'queued_at' => null]);
+        Event::forget(MessageSending::class);
+
+        $retryRoute = route('reports.email-delivery-logs.resend');
+        $this->postJson($retryRoute, ['ids' => [1, 3]])->assertOk()->assertJsonPath('queued_count', 1);
+        $this->postJson($retryRoute, ['ids' => [3]])->assertOk()->assertJsonPath('queued_count', 0);
+        Queue::assertPushed(SendQueuedMailable::class, 3);
+        $this->assertDatabaseHas('salary_bill_email_logs', [
+            'id' => 3, 'status' => 'queued', 'failed_at' => null, 'error_message' => null,
+        ]);
+        $retry = Queue::pushed(SendQueuedMailable::class)->last();
+        $this->assertSame('salary-bill-emails', $retry->queue);
+        $this->assertSame('Retry November, 2026', $retry->mailable->envelope()->subject);
+        $retry->mailable->assertSeeInHtml('Original message for Test Employee.');
+        $retry->handle($manager);
+        $this->assertDatabaseHas('salary_bill_email_logs', ['id' => 3, 'status' => 'sent', 'retry_templates' => null]);
+
+        $this->postJson($retryRoute, ['month' => 12])->assertOk()->assertJsonPath('queued_count', 0);
+        $this->postJson($retryRoute, self::NOVEMBER)->assertOk()->assertJsonPath('queued_count', 1);
+        $this->assertDatabaseHas('salary_bill_email_logs', ['id' => 4, 'status' => 'queued']);
+        $this->assertDatabaseCount('salary_bill_email_logs', 4);
+    }
+
+    public function test_report_filters_by_status_month_and_employee_search_and_deletes_only_requested_logs(): void
+    {
+        $this->withoutVite();
+        $base = [
+            'user_id' => 2, 'employee_code' => 'TEST-2', 'employee_name' => 'Test Employee',
+            'recipient_email' => 'employee@example.test', 'salary_year' => 2026,
+        ];
+        foreach ([
+            [1, 11, 'failed', 'One', now()->subDays(45)],
+            [2, 12, 'failed', 'Two', now()->subDays(45)],
+            [3, 11, 'sent', 'Three', now()->subDays(45)],
+            [4, 11, 'failed', 'Four', now()],
+            [5, 11, 'queued', 'Five', now()],
+        ] as [$id, $month, $status, $name, $createdAt]) {
+            DB::table('salary_bill_email_logs')->insert([
+                'id' => $id, 'month_id' => $month, 'status' => $status,
+                'employee_name' => 'Test Employee '.$name, 'created_at' => $createdAt,
+            ] + $base);
+        }
+
+        $report = 'reports.email-delivery-logs.index';
+        $this->get(route($report))->assertInertia(fn (Assert $page) => $page
+            ->component('Reports/EmailDeliveryLogs')->where('logs.per_page', 50)
+            ->where('summary', ['total' => 5, 'sent' => 1, 'pending' => 1, 'failed' => 3]));
+        foreach (['one', 'test-2', 'employee@example.test'] as $search) {
+            $this->get(route($report, self::NOVEMBER + ['status' => 'failed', 'search' => $search]))
+                ->assertInertia(fn (Assert $page) => $page
+                    ->where('logs.data.0.id', $search === 'one' ? 1 : 4)
+                    ->has('logs.data', $search === 'one' ? 1 : 2)
+                    ->missing('logs.data.0.retry_templates'));
+        }
+
+        $delete = route('reports.email-delivery-logs.bulk-delete');
+        $this->deleteJson($delete)->assertUnprocessable()->assertJsonValidationErrors('filters');
+        $this->deleteJson($delete, ['ids' => [3, 5]])->assertOk()->assertJsonPath('deleted_count', 2);
+        $this->deleteJson($delete, self::NOVEMBER + ['status' => 'failed', 'older_than_days' => 30])
+            ->assertOk()->assertJsonPath('deleted_count', 1);
+        $this->assertSame([2, 4], DB::table('salary_bill_email_logs')->orderBy('id')->pluck('id')->all());
     }
 
     private function postedBill(int $month): SalaryGenerate
