@@ -46,7 +46,8 @@ class SalaryReportController extends Controller
                 }
             }
 
-            $query = $this->buildReportQuery($request, $monthId, $year, $reportType);
+            $useProvisionalSetupPreview = $this->shouldUseProvisionalSetupPreview($reportType, $year, $monthId);
+            $query = $this->buildReportQuery($request, $monthId, $year, $reportType, $useProvisionalSetupPreview);
 
             // Eager load relational data
             $query->with([
@@ -90,7 +91,7 @@ class SalaryReportController extends Controller
             // match is not necessarily a report-ready financial payment row.
             $matchedUsers = $query->get();
             $exclusions = [];
-            $reportRows = $this->transformUsers($matchedUsers, $monthId, $year, $reportType, $exclusions);
+            $reportRows = $this->transformUsers($matchedUsers, $monthId, $year, $reportType, $exclusions, $useProvisionalSetupPreview);
             $filteredRows = $this->filterReportAmounts($reportRows, $amountFilters);
             $counts = [
                 'matching_employees' => $matchedUsers->count(),
@@ -168,9 +169,35 @@ class SalaryReportController extends Controller
     }
 
     /**
+     * For mutable months (2026-11+), fall back to live MonthlySalarySetupService
+     * previews in Provisional Bank Advice only when no saved calculator snapshots
+     * or posted salary_generates rows exist yet for the selected (year, month).
+     */
+    private function shouldUseProvisionalSetupPreview(string $reportType, int $year, int $monthId): bool
+    {
+        if ($reportType !== 'Provisional Bank Advice' || SalaryGenerationGuards::isMonthLocked($year, $monthId)) {
+            return false;
+        }
+
+        $hasSavedSnapshots = \Illuminate\Support\Facades\Schema::hasTable('salary_calculation_versions')
+            && \Illuminate\Support\Facades\DB::table('salary_calculation_versions')
+                ->where('salary_year', $year)
+                ->where('salary_month', $monthId)
+                ->exists();
+
+        if ($hasSavedSnapshots) {
+            return false;
+        }
+
+        return !SalaryGenerate::where('salaryGenerationYear', $year)
+            ->where('monthId', $monthId)
+            ->exists();
+    }
+
+    /**
      * Build query with all filters.
      */
-    private function buildReportQuery(Request $request, int $monthId, int $year, string $reportType = 'Bank Advice')
+    private function buildReportQuery(Request $request, int $monthId, int $year, string $reportType = 'Bank Advice', bool $useProvisionalSetupPreview = false)
     {
         $isBonusReport = in_array(strtolower(trim($reportType)), ['bonus bill', 'bonus report', 'bonus repot', 'bonus bank advice'], true);
 
@@ -206,8 +233,12 @@ class SalaryReportController extends Controller
             // Only employees with a saved bill for the EXACT requested month/year
             // may appear, regardless of the client's 'all' filter.
             if ($reportType === 'Provisional Bank Advice') {
-                $query->whereIn('users.id', \Illuminate\Support\Facades\DB::table('salary_calculation_versions')
-                    ->select('user_id')->where('salary_year', $year)->where('salary_month', $monthId));
+                if ($useProvisionalSetupPreview) {
+                    $query->where('users.isActive', true);
+                } else {
+                    $query->whereIn('users.id', \Illuminate\Support\Facades\DB::table('salary_calculation_versions')
+                        ->select('user_id')->where('salary_year', $year)->where('salary_month', $monthId));
+                }
             } elseif ($reportType === 'Bank Advice') {
                 $query->whereHas('salaryGenerates', function ($q) use ($monthId, $year) {
                     $q->where('monthId', $monthId)->where('salaryGenerationYear', $year);
@@ -446,13 +477,13 @@ class SalaryReportController extends Controller
     /**
      * Transform user collection into structured report items.
      */
-    private function transformUsers($users, int $monthId, int $year, string $reportType = 'Bank Advice', ?array &$exclusions = null)
+    private function transformUsers($users, int $monthId, int $year, string $reportType = 'Bank Advice', ?array &$exclusions = null, bool $useProvisionalSetupPreview = false)
     {
         $isBonusReport = in_array(strtolower(trim($reportType)), ['bonus bill', 'bonus report', 'bonus repot', 'bonus bank advice'], true);
         $isNov2026Plus = !SalaryGenerationGuards::isMonthLocked($year, $monthId);
 
         $novSummarySetups = [];
-        if (!$isBonusReport && $isNov2026Plus && $reportType === 'Salary Summary') {
+        if (!$isBonusReport && $isNov2026Plus && ($reportType === 'Salary Summary' || $useProvisionalSetupPreview)) {
             $ungeneratedIds = [];
             foreach ($users as $u) {
                 if (SalaryGenerationGuards::joinedAfterPeriodEnd($u->joiningDate?->joining_date, $year, $monthId)) {
@@ -468,7 +499,10 @@ class SalaryReportController extends Controller
             }
         }
 
-        return $users->values()->map(function ($user, $index) use ($monthId, $year, $isBonusReport, $reportType, $isNov2026Plus, $novSummarySetups, &$exclusions) {
+        return $users->values()->map(function ($user, $index) use ($monthId, $year, $isBonusReport, $reportType, $isNov2026Plus, $novSummarySetups, $useProvisionalSetupPreview, &$exclusions) {
+            if ($useProvisionalSetupPreview && SalaryGenerationGuards::joinedAfterPeriodEnd($user->joiningDate?->joining_date, $year, $monthId)) {
+                return null;
+            }
             $employeeInfo = $user->employeeInfo;
             $dept = $employeeInfo?->departmentOffice?->name
                 ?? $user->departmentOffices->first()?->name
@@ -805,7 +839,7 @@ class SalaryReportController extends Controller
             $provisionalVersion = null;
             $provisionalResult = null;
             $provisionalArrear = null;
-            if ($reportType === 'Provisional Bank Advice') {
+            if ($reportType === 'Provisional Bank Advice' && !$useProvisionalSetupPreview) {
                 $provisionalVersion = \Illuminate\Support\Facades\DB::table('salary_calculation_versions')
                     ->where('user_id', $user->id)->where('salary_year', $year)->where('salary_month', $monthId)
                     ->orderByDesc('version')->orderByDesc('id')->first();
@@ -929,42 +963,120 @@ class SalaryReportController extends Controller
                 $basicPay = (float) ($employeeInfo->payrollGroup->grade->min ?? 0);
             }
 
-            // Provisional advice must use SAVED calculations, never employee profile estimates.
-            // A missing/unknown net arrear is excluded from the payment schedule.
+            // Provisional advice uses SAVED calculations when available. For mutable months
+            // (2026-11+) with zero saved snapshots and zero posted salary_generates rows,
+            // fall back to live MonthlySalarySetupService estimation previews.
             if ($reportType === 'Provisional Bank Advice') {
-                $regularNet = $provisionalResult['net_salary'] ?? null;
-                $arrearNet = $provisionalArrear['net_arrear'] ?? null;
-                if (!empty($provisionalArrear['unknown_lines'])) {
-                    return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
-                        'UNVERIFIED_ARREAR', 'salary_calculation_versions.arrear_snapshot.unknown_lines',
-                        'Arrear has unresolved source entries.', 'Review arrear source in Salary Calculator');
+                if ($useProvisionalSetupPreview) {
+                    $setup = $novSummarySetups[$user->id] ?? null;
+                    if (!is_array($setup)) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'MISSING_SETUP_PREVIEW', 'monthly_salary_setup',
+                            'No live monthly salary setup preview was found.', 'Review monthly salary setup');
+                    }
+                    if (!$bankAccountNo || in_array(strtoupper(trim((string) $bankAccountNo)), ['N/A', 'STAMP', 'PENDING ACCOUNT'], true)) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'INVALID_SALARY_BANK_ACCOUNT', 'employee_infos.bank_account_id',
+                            'The linked salary bank account is missing or a placeholder.', 'Review employee-linked bank account');
+                    }
+                    $netPayable = $setup['net_payable'] ?? null;
+                    if (!is_numeric($netPayable) || !is_finite((float) $netPayable) || (float) $netPayable < 0) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'INVALID_FINAL_NET', 'monthly_salary_setup.net_payable',
+                            'Preview net payable salary is missing, negative, or invalid.', 'Review monthly salary setup');
+                    }
+
+                    $allowances = [];
+                    $deductions = [];
+                    $taxDeduction = 0.0;
+                    $gpfDeduction = 0.0;
+                    foreach (($setup['allowances'] ?? []) as $a) {
+                        $curAmt = round((float) ($a['current_amount'] ?? 0.0), 2);
+                        $arrAmt = round((float) ($a['arrear_amount'] ?? 0.0), 2);
+                        if (abs($curAmt) >= 0.005) {
+                            $allowances[] = [
+                                'name' => (string) ($a['name'] ?? 'Allowance'),
+                                'amount' => $curAmt,
+                                'calculated_amount' => $curAmt,
+                            ];
+                        }
+                        if (abs($arrAmt) >= 0.005) {
+                            $allowances[] = [
+                                'name' => (string) ($a['name'] ?? 'Allowance').' (Arrear)',
+                                'amount' => $arrAmt,
+                                'calculated_amount' => $arrAmt,
+                                'monthly_arrear' => true,
+                            ];
+                        }
+                    }
+                    foreach (($setup['deductions'] ?? []) as $d) {
+                        $name = (string) ($d['name'] ?? 'Deduction');
+                        $curAmt = round((float) ($d['current_amount'] ?? 0.0), 2);
+                        $arrAmt = round((float) ($d['arrear_amount'] ?? 0.0), 2);
+                        if (abs($curAmt) >= 0.005) {
+                            $deductions[] = [
+                                'name' => $name,
+                                'amount' => $curAmt,
+                                'calculated_amount' => $curAmt,
+                            ];
+                            $lower = strtolower($name);
+                            if (str_contains($lower, 'tax')) {
+                                $taxDeduction = round($taxDeduction + $curAmt, 2);
+                            } elseif (str_contains($lower, 'gpf') || str_contains($lower, 'provident')) {
+                                $gpfDeduction = round($gpfDeduction + $curAmt, 2);
+                            }
+                        }
+                        if (abs($arrAmt) >= 0.005) {
+                            $deductions[] = [
+                                'name' => $name.' (Arrear)',
+                                'amount' => $arrAmt,
+                                'calculated_amount' => $arrAmt,
+                                'monthly_arrear' => true,
+                            ];
+                        }
+                    }
+
+                    $scaleName = (string) ($setup['pay_scale'] ?? $scaleName);
+                    $gradeName = (string) ($setup['grade'] ?? $gradeName);
+                    $basicPay = round((float) ($setup['basic_pay'] ?? 0.0), 2);
+                    $totalAllowance = round((float) ($setup['total_allowances'] ?? 0.0), 2);
+                    $totalDeduction = round((float) ($setup['total_deductions'] ?? 0.0), 2);
+                    $salaryTotal = round((float) $netPayable, 2);
+                } else {
+                    $regularNet = $provisionalResult['net_salary'] ?? null;
+                    $arrearNet = $provisionalArrear['net_arrear'] ?? null;
+                    if (!empty($provisionalArrear['unknown_lines'])) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'UNVERIFIED_ARREAR', 'salary_calculation_versions.arrear_snapshot.unknown_lines',
+                            'Arrear has unresolved source entries.', 'Review arrear source in Salary Calculator');
+                    }
+                    if (!is_numeric($regularNet) || !is_finite((float) $regularNet)) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'INVALID_REGULAR_NET', 'salary_calculation_versions.calculated_result.net_salary',
+                            'Saved regular net salary is missing or invalid.', 'Review saved salary calculation');
+                    }
+                    if (!is_numeric($arrearNet) || !is_finite((float) $arrearNet)) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'INVALID_ARREAR_NET', 'salary_calculation_versions.arrear_snapshot.net_arrear',
+                            'Saved net arrear is missing or invalid.', 'Review arrear source in Salary Calculator');
+                    }
+                    if (!$bankAccountNo || in_array(strtoupper(trim((string) $bankAccountNo)), ['N/A', 'STAMP', 'PENDING ACCOUNT'], true)) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'INVALID_SALARY_BANK_ACCOUNT', 'employee_infos.bank_account_id',
+                            'The linked salary bank account is missing or a placeholder.', 'Review employee-linked bank account');
+                    }
+                    $salaryTotal = round((float) $regularNet + (float) $arrearNet, 2);
+                    if ($salaryTotal < 0 || !is_finite($salaryTotal)) {
+                        return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
+                            'INVALID_FINAL_NET', 'calculated_result.net_salary + arrear_snapshot.net_arrear',
+                            'Final net salary is negative or invalid.', 'Review salary calculation');
+                    }
+                    $totalDeduction = (float) ($provisionalResult['total_deduction'] ?? 0)
+                        + (float) ($provisionalArrear['known_deduction'] ?? 0);
+                    $totalAllowance = $salaryTotal + $totalDeduction;
+                    $basicPay = (float) ($provisionalResult['basic'] ?? 0);
+                    $gpfDeduction = (float) ($provisionalResult['gpf_deduction'] ?? 0);
                 }
-                if (!is_numeric($regularNet) || !is_finite((float) $regularNet)) {
-                    return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
-                        'INVALID_REGULAR_NET', 'salary_calculation_versions.calculated_result.net_salary',
-                        'Saved regular net salary is missing or invalid.', 'Review saved salary calculation');
-                }
-                if (!is_numeric($arrearNet) || !is_finite((float) $arrearNet)) {
-                    return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
-                        'INVALID_ARREAR_NET', 'salary_calculation_versions.arrear_snapshot.net_arrear',
-                        'Saved net arrear is missing or invalid.', 'Review arrear source in Salary Calculator');
-                }
-                if (!$bankAccountNo || in_array(strtoupper(trim((string) $bankAccountNo)), ['N/A', 'STAMP', 'PENDING ACCOUNT'], true)) {
-                    return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
-                        'INVALID_SALARY_BANK_ACCOUNT', 'employee_infos.bank_account_id',
-                        'The linked salary bank account is missing or a placeholder.', 'Review employee-linked bank account');
-                }
-                $salaryTotal = round((float) $regularNet + (float) $arrearNet, 2);
-                if ($salaryTotal < 0 || !is_finite($salaryTotal)) {
-                    return $this->excludeProvisionalRow($user, $employeeInfo, $exclusions,
-                        'INVALID_FINAL_NET', 'calculated_result.net_salary + arrear_snapshot.net_arrear',
-                        'Final net salary is negative or invalid.', 'Review salary calculation');
-                }
-                $totalDeduction = (float) ($provisionalResult['total_deduction'] ?? 0)
-                    + (float) ($provisionalArrear['known_deduction'] ?? 0);
-                $totalAllowance = $salaryTotal + $totalDeduction;
-                $basicPay = (float) ($provisionalResult['basic'] ?? 0);
-                $gpfDeduction = (float) ($provisionalResult['gpf_deduction'] ?? 0);
             }
 
             // Arrear components are embedded in the posted salary bill. Keep the
@@ -1073,6 +1185,7 @@ class SalaryReportController extends Controller
                 'grade' => $gradeName,
                 'bank_account_no' => $bankAccountNo,
                 'bank_address' => $bankAddress,
+                'bank_routing_no' => $bankAccount?->routing_no ?? null,
                 'bank_warnings' => $bankSelection['warnings'],
                 'phone' => $phone,
                 'joining_date' => $user->joiningDate?->joining_date ?? 'N/A',
@@ -1101,7 +1214,7 @@ class SalaryReportController extends Controller
                 'salary_total' => $salaryTotal,
                 'provisional' => $reportType === 'Provisional Bank Advice',
                 'calculation_version_id' => $provisionalVersion->id ?? null,
-                'calculation_status' => $provisionalVersion->status ?? null,
+                'calculation_status' => $useProvisionalSetupPreview ? 'monthly_setup_preview' : ($provisionalVersion->status ?? null),
                 'salary_generation_date' => $salaryRecord?->salaryGenerationDate?->format('Y-m-d'),
                 'allowance_items' => $allowances,
                 'deduction_items' => $deductions,
