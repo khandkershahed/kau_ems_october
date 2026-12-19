@@ -233,6 +233,14 @@ export const useNavigationStore = defineStore('navigation', () => {
                     category: 'Reports',
                     keywords: ['salary bill email', 'delivery', 'sent', 'pending', 'failed', 'retry'],
                     description: 'Review and retry salary bill email deliveries'
+                },
+                {
+                    title: 'FY 2026-27 Budget',
+                    routeName: 'budget.index',
+                    activePattern: 'budget.*',
+                    category: 'Reports',
+                    keywords: ['budget', 'fy 2026-27', 'revised budget', 'ছক-০৩', 'ছক-৩.১', 'ছক-৩.২', 'vacant posts', 'excel'],
+                    description: 'FY 2026-27 revised budget workspace, Top Table, existing staff overrides & vacant posts'
                 }
             ]
         },
