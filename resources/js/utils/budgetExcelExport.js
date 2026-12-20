@@ -74,6 +74,23 @@ function applyPageSetup(ws, freezeRows = 3, freezeCols = 0) {
     };
 }
 
+function safeRow(rowNum) {
+    const n = Number(rowNum);
+    if (!Number.isInteger(n) || n < 1) {
+        throw new Error(`Invalid Excel row index: ${rowNum}`);
+    }
+    return n;
+}
+
+function safeCell(ws, col, rowNum) {
+    return ws.getCell(`${col}${safeRow(rowNum)}`);
+}
+
+function safeMerge(ws, startCol, rowNum, endCol) {
+    const r = safeRow(rowNum);
+    ws.mergeCells(`${startCol}${r}:${endCol}${r}`);
+}
+
 function triggerDownload(buffer, filename) {
     const blob = new Blob([buffer], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -431,14 +448,16 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
 
         for (const sub of grp.subCategories) {
             const ref = subTotalRefs[`${grp.category}::${sub}`];
+            const hasRef = ref && Number.isInteger(ref.row) && ref.row >= 1;
+            const nextTopRow = safeRow(wsTop.rowCount + 1);
             const row = wsTop.addRow([
                 isBijoy ? unicodeToBijoy(grp.labelBn) : `${grp.category} (${grp.labelBn})`,
                 sub,
-                ref.count,
-                { formula: `'Detail Table 3.1'!O${ref.row}`, result: num(ref.basic) },
-                { formula: `'Detail Table 3.1'!P${ref.row}`, result: num(ref.sb) },
-                { formula: `'Detail Table 3.1'!AF${ref.row}`, result: num(ref.allowances) },
-                { formula: `D${wsTop.rowCount + 1}+E${wsTop.rowCount + 1}+F${wsTop.rowCount + 1}`, result: num(ref.grand) },
+                hasRef ? ref.count : 0,
+                hasRef ? { formula: `'Detail Table 3.1'!O${ref.row}`, result: num(ref.basic) } : 0,
+                hasRef ? { formula: `'Detail Table 3.1'!P${ref.row}`, result: num(ref.sb) } : 0,
+                hasRef ? { formula: `'Detail Table 3.1'!AF${ref.row}`, result: num(ref.allowances) } : 0,
+                { formula: `D${nextTopRow}+E${nextTopRow}+F${nextTopRow}`, result: hasRef ? num(ref.grand) : 0 },
             ]);
             row.height = 20;
             applyRowStyle(row, { fontName, fontSize: 10, align: { vertical: 'middle' } });
@@ -604,21 +623,21 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
     const vTotalRow = wsVacant.addRow([
         isBijoy ? unicodeToBijoy('মোট শূন্য / প্রস্তাবিত পদ') : 'TOTAL VACANT / PROPOSED POSTS',
     ]);
-    const vr = vTotalRow.number;
-    wsVacant.mergeCells(`A${vr}:J${vr}`);
+    const vr = safeRow(vTotalRow.number);
+    safeMerge(wsVacant, 'A', vr, 'J');
     vTotalRow.height = 22;
     if (vEnd >= 4) {
-        wsVacant.getCell(`K${vr}`).value = { formula: `SUM(K4:K${vEnd})`, result: vPostSum };
-        wsVacant.getCell(`L${vr}`).value = { formula: `SUM(L4:L${vEnd})`, result: num(vBasicSum) };
-        wsVacant.getCell(`M${vr}`).value = { formula: `SUM(M4:M${vEnd})`, result: num(vSbSum) };
-        wsVacant.getCell(`N${vr}`).value = { formula: `SUM(N4:N${vEnd})`, result: num(vAllowSum) };
-        wsVacant.getCell(`O${vr}`).value = { formula: `SUM(O4:O${vEnd})`, result: num(vGrandSum) };
+        safeCell(wsVacant, 'K', vr).value = { formula: `SUM(K4:K${vEnd})`, result: vPostSum };
+        safeCell(wsVacant, 'L', vr).value = { formula: `SUM(L4:L${vEnd})`, result: num(vBasicSum) };
+        safeCell(wsVacant, 'M', vr).value = { formula: `SUM(M4:M${vEnd})`, result: num(vSbSum) };
+        safeCell(wsVacant, 'N', vr).value = { formula: `SUM(N4:N${vEnd})`, result: num(vAllowSum) };
+        safeCell(wsVacant, 'O', vr).value = { formula: `SUM(O4:O${vEnd})`, result: num(vGrandSum) };
     } else {
-        wsVacant.getCell(`K${vr}`).value = 0;
-        wsVacant.getCell(`L${vr}`).value = 0;
-        wsVacant.getCell(`M${vr}`).value = 0;
-        wsVacant.getCell(`N${vr}`).value = 0;
-        wsVacant.getCell(`O${vr}`).value = 0;
+        safeCell(wsVacant, 'K', vr).value = 0;
+        safeCell(wsVacant, 'L', vr).value = 0;
+        safeCell(wsVacant, 'M', vr).value = 0;
+        safeCell(wsVacant, 'N', vr).value = 0;
+        safeCell(wsVacant, 'O', vr).value = 0;
     }
     applyRowStyle(vTotalRow, {
         fontName,
@@ -628,8 +647,8 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
         fontColor: 'FFFFFFFF',
         align: { horizontal: 'right', vertical: 'middle' },
     });
-    wsVacant.getCell(`A${vr}`).alignment = { horizontal: 'left', vertical: 'middle' };
-    for (let c = 12; c <= 15; c++) wsVacant.getCell(c).numFmt = MONEY_FMT;
+    safeCell(wsVacant, 'A', vr).alignment = { horizontal: 'left', vertical: 'middle' };
+    for (let c = 12; c <= 15; c++) vTotalRow.getCell(c).numFmt = MONEY_FMT;
 
     wsVacant.columns = [
         { width: 8 }, { width: 14 }, { width: 18 }, { width: 24 }, { width: 9 },
