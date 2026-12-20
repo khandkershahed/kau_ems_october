@@ -2,7 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\SalaryGenerate;
 use App\Models\User;
+use App\Services\SalaryGenerationGuards;
+use App\Services\SalaryOfficialReportSource;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -113,6 +116,18 @@ final class SalaryCertificateController extends Controller
         $saved = DB::table('salary_calculation_versions')
             ->where('user_id', $user->id)->where('salary_year', $year)
             ->where('salary_month', $month)->orderByDesc('version')->orderByDesc('id')->first();
+
+        if (!SalaryGenerationGuards::isMonthLocked($year, $month)) {
+            $postedBill = SalaryGenerate::query()
+                ->where('user_id', $user->id)
+                ->where('salaryGenerationYear', $year)
+                ->where('monthId', $month)
+                ->orderByDesc('id')
+                ->first();
+            if ($postedBill) {
+                return $this->certificateFromPostedBill($user, $postedBill, $year, $month);
+            }
+        }
 
         if (!$saved) {
             throw new \DomainException('No saved salary calculation for requested month');
@@ -231,6 +246,122 @@ final class SalaryCertificateController extends Controller
             'cells' => $cells,
             'source_type' => 'SAVED_CALCULATION',
             'source_id' => $saved->id,
+            'net_paisa' => $net,
+        ];
+    }
+
+    /**
+     * Build a Salary Certificate strictly from an official posted salary_generates bill
+     * (used for 2026-11+ months posted without salary_calculation_versions rows).
+     */
+    private function certificateFromPostedBill(User $user, SalaryGenerate $bill, int $year, int $month): array
+    {
+        $employee = $user->employeeInfo;
+        $official = app(SalaryOfficialReportSource::class)->fromPostedBill($bill);
+
+        $cells = [];
+        for ($i = 2; $i <= 19; $i++) {
+            $cells[$i] = ['current' => 0, 'arrear' => 0, 'total' => 0];
+        }
+        $summaryAllowances = [];
+        $summaryDeductions = [];
+        $gross = 0;
+        $arrearPayable = 0;
+        $deduct = 0;
+        $arrearDeduct = 0;
+
+        foreach ($official['allowances'] as $item) {
+            $title = trim((string) ($item['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $current = $this->money($item['current'] ?? 0, 'allowance '.$title);
+            $arrear = $this->money($item['arrear'] ?? 0, 'allowance arrear '.$title);
+            $row = self::ALLOWANCES[strtolower($title)] ?? null;
+            if ($row) {
+                $cells[$row]['current'] += $current;
+                $cells[$row]['arrear'] += $arrear;
+            }
+            if ($current !== 0) {
+                $this->addSummaryRow($summaryAllowances, $title, $current, 'current');
+            }
+            if ($arrear !== 0) {
+                $this->addSummaryRow($summaryAllowances, $title, $arrear, 'arrear');
+            }
+            $gross += $current;
+            $arrearPayable += $arrear;
+        }
+
+        foreach ($official['deductions'] as $item) {
+            $title = trim((string) ($item['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $current = $this->money($item['current'] ?? 0, 'deduction '.$title);
+            $arrear = $this->money($item['arrear'] ?? 0, 'deduction arrear '.$title);
+            $row = self::DEDUCTIONS[strtolower($title)] ?? null;
+            if ($row) {
+                $cells[$row]['current'] += $current;
+                $cells[$row]['arrear'] += $arrear;
+            }
+            if ($current !== 0) {
+                $this->addSummaryRow($summaryDeductions, $title, $current, 'current');
+            }
+            if ($arrear !== 0) {
+                $this->addSummaryRow($summaryDeductions, $title, $arrear, 'arrear');
+            }
+            $deduct += $current;
+            $arrearDeduct += $arrear;
+        }
+
+        $net = $this->money($official['net'], 'net payable');
+        foreach ($cells as &$cell) {
+            $cell['total'] = $cell['current'] + $cell['arrear'];
+        }
+        unset($cell);
+        $cells[9] = ['current' => $gross, 'arrear' => $arrearPayable, 'total' => $gross + $arrearPayable];
+        $cells[18] = ['current' => $deduct, 'arrear' => $arrearDeduct, 'total' => $deduct + $arrearDeduct];
+        $cells[19] = ['current' => $gross - $deduct, 'arrear' => $arrearPayable - $arrearDeduct, 'total' => $net];
+
+        $gradeStr = (string) ($bill->grade ?? $employee->payrollGroup?->grade?->grade_name ?? '');
+        $grade = preg_match('/(\d+)/', $gradeStr, $gm) ? (int) $gm[1] : (int) ($employee->payrollGroup?->grade?->grade_number ?? 0);
+        $scaleStr = (string) ($bill->payScale ?? '');
+        $scaleYear = str_contains($scaleStr, '2026') ? 2026 : (str_contains($scaleStr, '2015') ? 2015 : (($year * 100 + $month >= 202607) ? 2026 : 2015));
+        $scaleConfig = config('kau_fixation_2026.'.$grade);
+        $min = $scaleConfig['init'.$scaleYear] ?? null;
+        $max = $scaleConfig['max'.$scaleYear] ?? null;
+        $basic = $this->money($official['basic'] ?? 0, 'posted Basic');
+        $monthName = date('F', mktime(0, 0, 0, $month, 1, $year));
+        $gender = strtolower((string) ($user->gender ?? ''));
+        $prefix = $gender === 'female' ? 'Mrs.' : ($gender === 'male' ? 'Mr.' : 'Mr/Mrs.');
+        $possessive = $gender === 'female' ? 'her' : ($gender === 'male' ? 'his' : 'their');
+        $object = $gender === 'female' ? 'her' : ($gender === 'male' ? 'him' : 'them');
+        $designation = trim((string) ($bill->designation ?: ($employee->payrollGroup?->payrollGroupType?->group_name ?? '')));
+        $department = trim((string) ($employee->departmentOffice?->name ?? ''));
+        $bankAccount = trim((string) ($bill->bankAccountNo ?: ($employee->bankAccount?->account_no ?? '')));
+
+        return [
+            'user_id' => $user->id,
+            'employee_code' => (string) ($bill->employeeCode ?: $employee->employeeCode),
+            'name' => (string) ($bill->name ?: $user->name),
+            'designation' => $designation,
+            'department' => $department,
+            'bank_account' => $bankAccount,
+            'pay_scale' => $scaleStr !== '' ? $scaleStr : 'Govt. Pay Scale '.$scaleYear.' (Grade '.$grade.')',
+            'approved_basic' => $this->format($basic),
+            'fixation' => 0,
+            'month' => $monthName.'-'.$year,
+            'prefix' => $prefix,
+            'possessive' => $possessive,
+            'object_pronoun' => $object,
+            'grade_range' => 'Grade '.$grade.(is_numeric($min) && is_numeric($max) ? ' (BDT '.number_format((float)$min, 0).' – '.number_format((float)$max, 0).')' : ''),
+            'pay_scale_year' => $scaleYear,
+            'in_words' => $this->inWords($net),
+            'allowance_rows' => $this->summaryRows($summaryAllowances, true),
+            'deduction_rows' => $this->summaryRows($summaryDeductions, false),
+            'cells' => $cells,
+            'source_type' => 'POSTED_SALARY_BILL',
+            'source_id' => $bill->id,
             'net_paisa' => $net,
         ];
     }

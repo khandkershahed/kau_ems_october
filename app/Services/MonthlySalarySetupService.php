@@ -51,6 +51,263 @@ final class MonthlySalarySetupService
     }
 
     /**
+     * Check whether a posted salary_generates bill already exists for (user_id, year, month).
+     */
+    public function hasPostedBill(int $userId, int $year, int $month): bool
+    {
+        if ($userId <= 0 || !Schema::hasTable('salary_generates')) {
+            return false;
+        }
+
+        return SalaryGenerate::query()
+            ->where('user_id', $userId)
+            ->where('salaryGenerationYear', $year)
+            ->where('monthId', $month)
+            ->exists();
+    }
+
+    /**
+     * Build a clear, human-readable lock reason for locked historical or already-generated months.
+     */
+    public function buildLockReason(int $year, int $month, bool $isGenerated, bool $isHistoricalLocked): ?string
+    {
+        if (!$isGenerated && !$isHistoricalLocked) {
+            return null;
+        }
+
+        $monthLabel = date('F Y', mktime(0, 0, 0, $month, 1, $year));
+
+        if ($isGenerated) {
+            return sprintf(
+                'Salary bill for %s is already generated and locked. Switch to an ungenerated month (e.g., December 2026) to enter arrears or recurring changes.',
+                $monthLabel
+            );
+        }
+
+        return sprintf(
+            '%s is a locked historical payroll month (finalized through October 2026). All fields are strictly read-only.',
+            $monthLabel
+        );
+    }
+
+    /**
+     * Load posted salary_generates bills for a set of users in a specific (year, month).
+     *
+     * @param array<int, int> $userIds
+     * @return Collection<int, SalaryGenerate>
+     */
+    private function postedBillsByUser(array $userIds, int $year, int $month): Collection
+    {
+        if ($userIds === [] || !Schema::hasTable('salary_generates')) {
+            return collect();
+        }
+
+        return SalaryGenerate::query()
+            ->whereIn('user_id', $userIds)
+            ->where('salaryGenerationYear', $year)
+            ->where('monthId', $month)
+            ->orderByDesc('id')
+            ->get()
+            ->groupBy('user_id')
+            ->map(fn ($bills) => $bills->first());
+    }
+
+    /**
+     * Build an immutable 19-component setup payload strictly from a posted salary_generates bill.
+     * NEVER evaluates current employee_infos.additionObjects or salary_fixation_pay_schedules.
+     *
+     * @param \Illuminate\Support\Collection<int, PayrollComponentType> $types
+     * @return array<string, mixed>
+     */
+    private function buildSetupFromPostedBill(
+        SalaryGenerate $bill,
+        ?EmployeeInfo $profile,
+        $types,
+        int $year,
+        int $month
+    ): array {
+        $rawAdds = self::decodePostedComponentRows($bill->salaryAllowanceCalcObject);
+        $rawDeds = self::decodePostedComponentRows($bill->salaryDeductionCalcObject);
+
+        $parseSide = function (array $rawRows, string $direction) use ($types): array {
+            $buckets = []; // key => ['type_id', 'name', 'current_cents', 'arrear_cents', 'comment']
+            $extras = [];
+
+            $findType = function (array $item) use ($types): ?PayrollComponentType {
+                $tid = (int) ($item['payroll_component_type_id'] ?? $item['payroll_component_type']['id'] ?? 0);
+                if ($tid > 0) {
+                    foreach ($types as $t) {
+                        if ((int) $t->id === $tid) {
+                            return $t;
+                        }
+                    }
+                }
+                $rawName = trim((string) ($item['name'] ?? $item['payroll_component_type']['name'] ?? ''));
+                if ($rawName !== '') {
+                    foreach ($types as $t) {
+                        if (strcasecmp(trim((string) $t->name), $rawName) === 0) {
+                            return $t;
+                        }
+                    }
+                }
+                return null;
+            };
+
+            foreach ($rawRows as $item) {
+                $rawName = trim((string) ($item['name'] ?? $item['payroll_component_type']['name'] ?? ''));
+                $matchedType = $findType($item);
+
+                $hasSplit = array_key_exists('current_amount', $item)
+                    && array_key_exists('arrear_amount', $item)
+                    && $item['current_amount'] !== null
+                    && is_numeric($item['current_amount'])
+                    && is_numeric($item['arrear_amount']);
+
+                if ($hasSplit) {
+                    $currentVal = round((float) $item['current_amount'], 2);
+                    $arrearVal = round((float) $item['arrear_amount'], 2);
+                } else {
+                    $isArrear = !empty($item['arrear_phase5'])
+                        || !empty($item['arrear_snapshot_id'])
+                        || !empty($item['arrear_monthly_adjustment'])
+                        || !empty($item['monthly_adjustment_id'])
+                        || !empty($item['arrear_rule_id'])
+                        || !empty($item['manual_adjustment_id'])
+                        || stripos($rawName, 'arrear') !== false;
+
+                    $rawAmount = $item['calculated_amount']
+                        ?? (strtolower((string) ($item['calcType'] ?? 'fixed')) === 'percentage'
+                            ? null
+                            : ($item['amount'] ?? null));
+                    $amountVal = is_numeric($rawAmount) && is_finite((float) $rawAmount)
+                        ? round((float) $rawAmount, 2)
+                        : 0.0;
+
+                    $currentVal = $isArrear ? 0.0 : $amountVal;
+                    $arrearVal = $isArrear ? $amountVal : 0.0;
+                }
+
+                $currentCents = $this->toCents($currentVal);
+                $arrearCents = $this->toCents($arrearVal);
+                $comment = isset($item['comment']) && trim((string) $item['comment']) !== ''
+                    ? trim((string) $item['comment'])
+                    : null;
+
+                if ($matchedType && self::classifyDirection((string) $matchedType->name) === $direction) {
+                    $id = (int) $matchedType->id;
+                    if (!isset($buckets[$id])) {
+                        $buckets[$id] = [
+                            'current_cents' => 0,
+                            'arrear_cents' => 0,
+                            'comment' => $comment,
+                        ];
+                    }
+                    $buckets[$id]['current_cents'] += $currentCents;
+                    $buckets[$id]['arrear_cents'] += $arrearCents;
+                    if ($buckets[$id]['comment'] === null && $comment !== null) {
+                        $buckets[$id]['comment'] = $comment;
+                    }
+                } elseif (abs($currentCents) > 0 || abs($arrearCents) > 0) {
+                    $extras[] = [
+                        'payroll_component_type_id' => (int) ($item['payroll_component_type_id'] ?? 0),
+                        'name' => $rawName !== '' ? $rawName : ($direction === 'allowance' ? 'Other Allowance' : 'Other Deduction'),
+                        'direction' => $direction,
+                        'auto_current_amount' => $currentCents / 100,
+                        'current_amount' => $currentCents / 100,
+                        'arrear_amount' => $arrearCents / 100,
+                        'total_amount' => ($currentCents + $arrearCents) / 100,
+                        'can_override_current' => false,
+                        'rule_override' => false,
+                        'override_current_amount' => null,
+                        'comment' => $comment,
+                    ];
+                }
+            }
+
+            $rows = [];
+            $regularCents = 0;
+            $arrearCents = 0;
+
+            foreach ($types as $type) {
+                $name = (string) $type->name;
+                if (self::classifyDirection($name) !== $direction) {
+                    continue;
+                }
+                $id = (int) $type->id;
+                $cCents = $buckets[$id]['current_cents'] ?? 0;
+                $aCents = $buckets[$id]['arrear_cents'] ?? 0;
+                $comment = $buckets[$id]['comment'] ?? null;
+
+                $rows[] = [
+                    'payroll_component_type_id' => $id,
+                    'name' => $name,
+                    'direction' => $direction,
+                    'auto_current_amount' => $cCents / 100,
+                    'current_amount' => $cCents / 100,
+                    'arrear_amount' => $aCents / 100,
+                    'total_amount' => ($cCents + $aCents) / 100,
+                    'can_override_current' => false,
+                    'rule_override' => false,
+                    'override_current_amount' => null,
+                    'comment' => $comment,
+                ];
+                $regularCents += $cCents;
+                $arrearCents += $aCents;
+            }
+
+            foreach ($extras as $extra) {
+                $rows[] = $extra;
+                $regularCents += $this->toCents((float) $extra['current_amount']);
+                $arrearCents += $this->toCents((float) $extra['arrear_amount']);
+            }
+
+            return [$rows, $regularCents, $arrearCents];
+        };
+
+        [$allowances, $regAllowCents, $arrAllowCents] = $parseSide($rawAdds, 'allowance');
+        [$deductions, $regDedCents, $arrDedCents] = $parseSide($rawDeds, 'deduction');
+
+        $totalAllowCents = $this->toCents((float) $bill->totalAllowance);
+        $totalDedCents = $this->toCents((float) $bill->totalDeduction);
+        $netPayableCents = $this->toCents((float) $bill->salaryTotal);
+
+        // Preserve exact posted totals from salary_generates header columns.
+        if ($regAllowCents + $arrAllowCents !== $totalAllowCents && $arrAllowCents === 0) {
+            $regAllowCents = $totalAllowCents;
+        }
+        if ($regDedCents + $arrDedCents !== $totalDedCents && $arrDedCents === 0) {
+            $regDedCents = $totalDedCents;
+        }
+
+        $regularNetCents = $regAllowCents - $regDedCents;
+        $netArrearCents = $arrAllowCents - $arrDedCents;
+        $isHistoricalLocked = SalaryGenerationGuards::isMonthLocked($year, $month);
+
+        return [
+            'user_id' => (int) $bill->user_id,
+            'year' => $year,
+            'month' => $month,
+            'pay_scale' => $bill->payScale !== null && $bill->payScale !== '' ? (string) $bill->payScale : ($profile?->payScale?->scale_name ?? null),
+            'grade' => $bill->grade !== null && $bill->grade !== '' ? (string) $bill->grade : ($profile?->payrollGroup?->grade?->grade_name ?? null),
+            'hold_increment' => (bool) ($profile?->holdIncrement ?? false),
+            'is_generated' => true,
+            'is_locked' => true,
+            'lock_reason' => $this->buildLockReason($year, $month, true, $isHistoricalLocked),
+            'allowances' => $allowances,
+            'deductions' => $deductions,
+            'regular_allowances' => $regAllowCents / 100,
+            'arrear_allowances' => $arrAllowCents / 100,
+            'total_allowances' => $totalAllowCents / 100,
+            'regular_deductions' => $regDedCents / 100,
+            'arrear_deductions' => $arrDedCents / 100,
+            'total_deductions' => $totalDedCents / 100,
+            'regular_net' => $regularNetCents / 100,
+            'net_arrear' => $netArrearCents / 100,
+            'net_payable' => $netPayableCents / 100,
+        ];
+    }
+
+    /**
      * Read the full 19-component breakdown for an employee in a specific (year, month).
      *
      * @return array<string, mixed>
@@ -61,6 +318,13 @@ final class MonthlySalarySetupService
 
         $profile = $this->loadProfile($user);
         $types = PayrollComponentType::query()->orderBy('id')->get();
+        $userId = (int) $user->id;
+
+        $postedBill = $this->postedBillsByUser([$userId], $year, $month)->get($userId);
+        if ($postedBill) {
+            return $this->buildSetupFromPostedBill($postedBill, $profile, $types, $year, $month);
+        }
+
         $adjustments = Schema::hasTable('salary_monthly_component_adjustments')
             ? SalaryMonthlyComponentAdjustment::query()
                 ->where('user_id', $user->id)
@@ -70,7 +334,6 @@ final class MonthlySalarySetupService
                 ->keyBy('payroll_component_type_id')
             : collect();
 
-        $userId = (int) $user->id;
         $octoberBill = $this->octoberBillsForNovember([$userId], $year, $month)->get($userId);
 
         return $this->computeSetupFromLoaded($userId, $profile, $types, $adjustments, $year, $month, $octoberBill);
@@ -114,16 +377,22 @@ final class MonthlySalarySetupService
                 ->groupBy('user_id')
             : collect();
 
+        $postedBills = $this->postedBillsByUser($userIds, $year, $month);
         $octoberBills = $this->octoberBillsForNovember(array_keys($profilesByUser), $year, $month);
         $results = [];
         foreach ($userIds as $uid) {
             if (!isset($profilesByUser[$uid])) {
                 continue;
             }
-            $userAdjustments = ($adjustmentsByUser->get($uid) ?? collect())->keyBy('payroll_component_type_id');
-            $setup = $this->computeSetupFromLoaded(
-                $uid, $profilesByUser[$uid], $types, $userAdjustments, $year, $month, $octoberBills->get($uid)
-            );
+            $postedBill = $postedBills->get($uid);
+            if ($postedBill) {
+                $setup = $this->buildSetupFromPostedBill($postedBill, $profilesByUser[$uid], $types, $year, $month);
+            } else {
+                $userAdjustments = ($adjustmentsByUser->get($uid) ?? collect())->keyBy('payroll_component_type_id');
+                $setup = $this->computeSetupFromLoaded(
+                    $uid, $profilesByUser[$uid], $types, $userAdjustments, $year, $month, $octoberBills->get($uid)
+                );
+            }
 
             $basicPay = 0.0;
             foreach ($setup['allowances'] as $row) {
@@ -138,6 +407,9 @@ final class MonthlySalarySetupService
                 'pay_scale' => $setup['pay_scale'],
                 'grade' => $setup['grade'],
                 'hold_increment' => $setup['hold_increment'],
+                'is_generated' => (bool) ($setup['is_generated'] ?? false),
+                'is_locked' => (bool) ($setup['is_locked'] ?? false),
+                'lock_reason' => $setup['lock_reason'] ?? null,
                 'basic_pay' => $basicPay,
                 'regular_allowances' => $setup['regular_allowances'],
                 'arrear_allowances' => $setup['arrear_allowances'],
@@ -290,6 +562,8 @@ final class MonthlySalarySetupService
         $netArrearCents = $arrearAllowancesCents - $arrearDeductionsCents;
         $netPayableCents = $totalAllowancesCents - $totalDeductionsCents;
 
+        $isHistoricalLocked = SalaryGenerationGuards::isMonthLocked($year, $month);
+
         return [
             'user_id' => $userId,
             'year' => $year,
@@ -297,6 +571,9 @@ final class MonthlySalarySetupService
             'pay_scale' => $scaleName !== '' ? $scaleName : null,
             'grade' => $gradeName,
             'hold_increment' => (bool) $profile->holdIncrement,
+            'is_generated' => false,
+            'is_locked' => $isHistoricalLocked,
+            'lock_reason' => $this->buildLockReason($year, $month, false, $isHistoricalLocked),
             'allowances' => $allowances,
             'deductions' => $deductions,
             'regular_allowances' => $regularAllowancesCents / 100,
@@ -363,6 +640,9 @@ final class MonthlySalarySetupService
     ): array {
         $this->assertValidPeriod($year, $month);
         SalaryGenerationGuards::assertMonthMutable($year, $month, 'adjusted');
+        if ($this->hasPostedBill((int) $user->id, $year, $month)) {
+            throw new DomainException($this->buildLockReason($year, $month, true, false));
+        }
 
         $typeNames = PayrollComponentType::query()->pluck('name', 'id')->all();
         $validated = [];
@@ -655,6 +935,28 @@ final class MonthlySalarySetupService
         }
 
         return SalaryComponentNormalizer::rows($value);
+    }
+
+    /**
+     * Decode posted salary_generates component JSON without rejecting rows that carry
+     * calculated_amount / current_amount / arrear_amount instead of a legacy amount field.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private static function decodePostedComponentRows(mixed $value): array
+    {
+        for ($attempt = 0; $attempt < 4 && is_string($value); $attempt++) {
+            $decoded = json_decode($value, true);
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                return [];
+            }
+            $value = $decoded;
+        }
+        if (!is_array($value)) {
+            return [];
+        }
+
+        return array_values(array_filter($value, static fn ($row): bool => is_array($row)));
     }
 
     /** @return array<int, string> */

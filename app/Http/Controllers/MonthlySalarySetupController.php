@@ -83,6 +83,14 @@ final class MonthlySalarySetupController extends Controller
             ], 422);
         }
 
+        if ($this->setupService->hasPostedBill((int) $user->id, $year, $month)) {
+            return response()->json([
+                'message' => $this->setupService->buildLockReason($year, $month, true, false),
+                'is_locked' => true,
+                'is_generated' => true,
+            ], 422);
+        }
+
         // Explicit controller-level guard: Basic Pay manual rule_override requires a non-empty comment.
         $typeNames = PayrollComponentType::query()->pluck('name', 'id')->all();
         foreach ($validated['components'] as $index => $item) {
@@ -110,9 +118,11 @@ final class MonthlySalarySetupController extends Controller
                 $request->user()?->id
             );
         } catch (HistoricalSalaryImmutableException|DomainException $e) {
+            $isGenerated = $this->setupService->hasPostedBill((int) $user->id, $year, $month);
             return response()->json([
                 'message' => $e->getMessage(),
-                'is_locked' => SalaryGenerationGuards::isMonthLocked($year, $month),
+                'is_locked' => SalaryGenerationGuards::isMonthLocked($year, $month) || $isGenerated,
+                'is_generated' => $isGenerated,
             ], 422);
         }
 
@@ -173,6 +183,13 @@ final class MonthlySalarySetupController extends Controller
 
         try {
             SalaryGenerationGuards::assertMonthMutable($year, $month, 'used to save recurring defaults');
+            if ($this->setupService->hasPostedBill((int) $user->id, $year, $month)) {
+                return response()->json([
+                    'message' => $this->setupService->buildLockReason($year, $month, true, false),
+                    'is_locked' => true,
+                    'is_generated' => true,
+                ], 422);
+            }
 
             $payload = DB::transaction(function () use ($user, $cleanComponents, $monthlyComponents, $year, $month, $updatedBy): array {
                 $this->setupService->saveAsRecurringDefault($user, $cleanComponents);
@@ -184,9 +201,11 @@ final class MonthlySalarySetupController extends Controller
                 return $this->enrichPayload($user, $setup);
             });
         } catch (DomainException $e) {
+            $isGenerated = $this->setupService->hasPostedBill((int) $user->id, $year, $month);
             return response()->json([
                 'message' => $e->getMessage(),
-                'is_locked' => $e instanceof HistoricalSalaryImmutableException,
+                'is_locked' => $e instanceof HistoricalSalaryImmutableException || $isGenerated,
+                'is_generated' => $isGenerated,
             ], 422);
         }
 
@@ -206,7 +225,10 @@ final class MonthlySalarySetupController extends Controller
     {
         $year = (int) $setup['year'];
         $month = (int) $setup['month'];
-        $isLocked = SalaryGenerationGuards::isMonthLocked($year, $month);
+        $isGenerated = (bool) ($setup['is_generated'] ?? false);
+        $isHistoricalLocked = SalaryGenerationGuards::isMonthLocked($year, $month);
+        $isLocked = $isHistoricalLocked || $isGenerated || (bool) ($setup['is_locked'] ?? false);
+        $lockReason = $setup['lock_reason'] ?? $this->setupService->buildLockReason($year, $month, $isGenerated, $isHistoricalLocked);
 
         $relations = [];
         if (Schema::hasTable('payroll_groups') && Schema::hasTable('payroll_group_types')) {
@@ -260,7 +282,9 @@ final class MonthlySalarySetupController extends Controller
         }
 
         return array_merge($setup, [
+            'is_generated' => $isGenerated,
             'is_locked' => $isLocked,
+            'lock_reason' => $lockReason,
             'employee' => [
                 'id' => (int) $user->id,
                 'code' => (string) ($profile?->employeeCode ?? ''),

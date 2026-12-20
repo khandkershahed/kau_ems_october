@@ -428,6 +428,8 @@ final class SalaryEstimationWorkspaceController extends Controller
                 'net_arrear' => $netArrear,
                 'net_payable' => $netPayable,
                 'is_generated' => $isGenerated,
+                'is_locked' => $isLocked || $isGenerated,
+                'lock_reason' => $fin['lock_reason'] ?? null,
                 'status' => $isGenerated ? 'GENERATED' : 'PENDING',
             ];
 

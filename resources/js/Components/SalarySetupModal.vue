@@ -64,11 +64,14 @@ const errorMessage = ref('');
 const successMessage = ref('');
 
 const isLocked = ref(false);
+const isGenerated = ref(false);
+const lockReason = ref('');
 const employee = ref(null);
 const allowances = ref([]);
 const deductions = ref([]);
 const isSaving = computed(() => savingMonth.value || savingRecurring.value);
-const cannotSave = computed(() => loading.value || isSaving.value || isLocked.value || !employee.value);
+const isReadOnly = computed(() => isLocked.value || isGenerated.value);
+const cannotSave = computed(() => loading.value || isSaving.value || isReadOnly.value || !employee.value);
 
 const isBasicPayName = (name) => /\bbasic(?:\s+pay|\s+salary)?\b/i.test(String(name || ''));
 
@@ -101,7 +104,9 @@ const hydrateRows = (rows = []) =>
     }));
 
 const applyPayload = (data) => {
-    isLocked.value = Boolean(data?.is_locked);
+    isGenerated.value = Boolean(data?.is_generated);
+    isLocked.value = Boolean(data?.is_locked) || isGenerated.value;
+    lockReason.value = data?.lock_reason ? String(data.lock_reason) : '';
     employee.value = data?.employee || null;
     allowances.value = hydrateRows(data?.allowances || []);
     deductions.value = hydrateRows(data?.deductions || []);
@@ -355,10 +360,10 @@ const closeModal = () => {
                                 {{ employee?.name || 'Monthly Salary Setup' }}
                             </h2>
                             <span
-                                v-if="isLocked"
+                                v-if="isReadOnly"
                                 class="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-200"
                             >
-                                Locked Historical Month
+                                {{ isGenerated ? 'Generated & Locked' : 'Locked Historical Month' }}
                             </span>
                         </div>
 
@@ -451,16 +456,16 @@ const closeModal = () => {
                     </div>
                 </div>
 
-                <!-- Locked Historical Month Banner -->
+                <!-- Locked Historical / Already-Generated Bill Banner -->
                 <div
-                    v-if="isLocked"
+                    v-if="isReadOnly"
                     class="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
                 >
                     <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                     </svg>
                     <span>
-                        {{ periodLabel }} is a locked historical payroll month (finalized through October 2026). All fields are strictly read-only. Switch to November 2026 or later to enter arrears or overrides.
+                        {{ lockReason || `Salary bill for ${periodLabel} is already generated and locked. Switch to an ungenerated month (e.g., December 2026) to enter arrears or recurring changes.` }}
                     </span>
                 </div>
 
@@ -531,7 +536,7 @@ const closeModal = () => {
                                                 type="number"
                                                 step="0.01"
                                                 min="0"
-                                                :disabled="isLocked || isSaving || !row.can_override_current || !row.rule_override"
+                                                :disabled="isReadOnly || isSaving || !row.can_override_current || !row.rule_override"
                                                 class="w-28 rounded border px-2 py-1 text-right font-mono text-xs focus:border-indigo-500 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-600 dark:border-gray-600 dark:bg-gray-900 dark:disabled:bg-gray-800 dark:disabled:text-gray-400"
                                             />
                                         </td>
@@ -540,7 +545,7 @@ const closeModal = () => {
                                                 v-model.number="row.arrear_amount"
                                                 type="number"
                                                 step="0.01"
-                                                :disabled="isLocked || isSaving"
+                                                :disabled="isReadOnly || isSaving"
                                                 class="w-28 rounded border border-gray-300 px-2 py-1 text-right font-mono text-xs focus:border-indigo-500 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-600 dark:bg-gray-900 dark:disabled:bg-gray-800"
                                             />
                                         </td>
@@ -551,7 +556,7 @@ const closeModal = () => {
                                             <input
                                                 v-model="row.rule_override"
                                                 type="checkbox"
-                                                :disabled="isLocked || isSaving || !row.can_override_current"
+                                                :disabled="isReadOnly || isSaving || !row.can_override_current"
                                                 @change="toggleRuleOverride(row)"
                                                 class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                                             />
@@ -560,7 +565,7 @@ const closeModal = () => {
                                             <input
                                                 v-model="row.comment"
                                                 type="text"
-                                                :disabled="isLocked || isSaving"
+                                                :disabled="isReadOnly || isSaving"
                                                 :placeholder="
                                                     isBasicPayName(row.name) && row.rule_override
                                                         ? 'Required: reason for Basic Pay override'
@@ -622,7 +627,7 @@ const closeModal = () => {
                                                 type="number"
                                                 step="0.01"
                                                 min="0"
-                                                :disabled="isLocked || isSaving || !row.can_override_current || !row.rule_override"
+                                                :disabled="isReadOnly || isSaving || !row.can_override_current || !row.rule_override"
                                                 class="w-28 rounded border px-2 py-1 text-right font-mono text-xs focus:border-indigo-500 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-600 dark:border-gray-600 dark:bg-gray-900 dark:disabled:bg-gray-800 dark:disabled:text-gray-400"
                                             />
                                         </td>
@@ -631,7 +636,7 @@ const closeModal = () => {
                                                 v-model.number="row.arrear_amount"
                                                 type="number"
                                                 step="0.01"
-                                                :disabled="isLocked || isSaving"
+                                                :disabled="isReadOnly || isSaving"
                                                 class="w-28 rounded border border-gray-300 px-2 py-1 text-right font-mono text-xs focus:border-indigo-500 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-600 dark:bg-gray-900 dark:disabled:bg-gray-800"
                                             />
                                         </td>
@@ -642,7 +647,7 @@ const closeModal = () => {
                                             <input
                                                 v-model="row.rule_override"
                                                 type="checkbox"
-                                                :disabled="isLocked || isSaving || !row.can_override_current"
+                                                :disabled="isReadOnly || isSaving || !row.can_override_current"
                                                 @change="toggleRuleOverride(row)"
                                                 class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                                             />
@@ -651,7 +656,7 @@ const closeModal = () => {
                                             <input
                                                 v-model="row.comment"
                                                 type="text"
-                                                :disabled="isLocked || isSaving"
+                                                :disabled="isReadOnly || isSaving"
                                                 placeholder="Optional note (e.g. GPF refund)..."
                                                 class="w-full rounded border border-gray-300 px-2 py-1 text-xs focus:border-indigo-500 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-600 dark:bg-gray-900 dark:disabled:bg-gray-800"
                                             />
@@ -711,6 +716,7 @@ const closeModal = () => {
                         </SecondaryButton>
 
                         <button
+                            v-if="!isReadOnly"
                             type="button"
                             :disabled="cannotSave"
                             @click="handleSaveRecurring"
@@ -720,6 +726,7 @@ const closeModal = () => {
                         </button>
 
                         <PrimaryButton
+                            v-if="!isReadOnly"
                             type="button"
                             :disabled="cannotSave"
                             @click="handleSaveMonth"
