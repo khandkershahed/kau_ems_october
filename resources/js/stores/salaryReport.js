@@ -493,12 +493,13 @@ export const useSalaryReportStore = defineStore('salaryReport', {
             this.viewBillModalOpen = false;
         },
 
-        async exportToExcel(customRecords = null, headerConfig = null) {
+        async exportToExcel(customRecords = null, headerConfig = null, options = {}) {
             // (Excel export logic remains identical)
             this.exportingExcel = true;
             try {
                 const records = customRecords !== null ? customRecords : await this.fetchAllRecords();
                 const monthYearStr = this.formattedMonthYear;
+                const includeWarning = options?.includeWarning ?? headerConfig?.includeWarning ?? true;
 
                 if (this.reportType === 'Salary Summary') {
                     const summaryStore = useSalarySummaryStore();
@@ -520,7 +521,7 @@ export const useSalaryReportStore = defineStore('salaryReport', {
                 if (headerConfig?.date) {
                     headerRows.push([`Date: ${headerConfig.date}`]);
                 }
-                if (this.reportType === 'Provisional Bank Advice') {
+                if (this.reportType === 'Provisional Bank Advice' && includeWarning) {
                     headerRows.push(['PROVISIONAL - NOT FOR BANK PAYMENT (saved calculator snapshots only)']);
                     headerRows.push([`Matching: ${this.reportDiagnostics.matching_employees}; Report-ready: ${this.reportDiagnostics.report_ready_employees}; Excluded: ${this.reportDiagnostics.excluded_employees}`]);
                 }
@@ -638,7 +639,7 @@ export const useSalaryReportStore = defineStore('salaryReport', {
             }
         },
 
-        async generatePdf({ records: customRecords = null, isPrint = false, rowsPerPage: customRowsPerPage = 25, headerConfig = null } = {}) {
+        async generatePdf({ records: customRecords = null, isPrint = false, rowsPerPage: customRowsPerPage = 25, headerConfig = null, includeWarning = true } = {}) {
             this.generatingPdf = true;
             try {
                 const records = customRecords !== null ? customRecords : await this.fetchAllRecords();
@@ -686,7 +687,7 @@ export const useSalaryReportStore = defineStore('salaryReport', {
 
                     const titleText = headerConfig?.title || 'Khulna Agricultural University';
                     const addressText = headerConfig?.address || 'Temporary Office: 327, Jessore Road, North Mujgunni, Khalishpur, Khulna-9000';
-                    const provisionalAdvice = this.reportType === 'Provisional Bank Advice';
+                    const provisionalAdvice = this.reportType === 'Provisional Bank Advice' && includeWarning;
                     const dateText = headerConfig?.date || (new Date()).toLocaleDateString('en-US');
 
                     for (let p = 0; p < totalPages; p++) {

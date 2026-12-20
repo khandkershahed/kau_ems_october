@@ -43,6 +43,10 @@ const summaryStore = useSalarySummaryStore();
 const showAdvancedFilters = ref(false);
 const previewPage = ref(1);
 const isContinuousView = ref(false);
+const showWarningBox = ref(true);
+const hasWarningBanner = computed(
+    () => store.reportType === "Provisional Bank Advice",
+);
 
 // Month list
 const months = [
@@ -128,6 +132,7 @@ const handleSearchImmediate = async () => {
 
 // Handle report type change
 const handleReportTypeChange = async (type) => {
+    showWarningBox.value = true;
     if (type === "Provisional Bank Advice" || type === "Salary Certificate")
         store.filters.salaryGeneratedStatus = "all";
     if (type === "Salary Certificate") isContinuousView.value = false;
@@ -1281,6 +1286,7 @@ const currentTemplateProps = computed(() => {
         customSubtitle: effectiveHeaderSubtitle.value,
         customDate: headerConfig.value.date,
         customYear: headerConfig.value.year,
+        showWarningBox: showWarningBox.value,
     };
 });
 
@@ -1333,6 +1339,7 @@ const continuousPages = computed(() => {
                 customSubtitle: effectiveHeaderSubtitle.value,
                 customDate: headerConfig.value.date,
                 customYear: headerConfig.value.year,
+                showWarningBox: showWarningBox.value,
             },
         });
     }
@@ -1363,7 +1370,9 @@ const handleExportExcel = () => {
         return;
     }
 
-    store.exportToExcel(selectedRecords.value, customHeader);
+    store.exportToExcel(selectedRecords.value, customHeader, {
+        includeWarning: showWarningBox.value,
+    });
 };
 
 const handleDownloadPdf = () => {
@@ -1394,6 +1403,7 @@ const handleDownloadPdf = () => {
         isPrint: false,
         rowsPerPage: activeRowsPerPage.value,
         headerConfig: customHeader,
+        includeWarning: showWarningBox.value,
     });
 };
 
@@ -1425,6 +1435,7 @@ const handlePrintPdf = () => {
         isPrint: true,
         rowsPerPage: activeRowsPerPage.value,
         headerConfig: customHeader,
+        includeWarning: showWarningBox.value,
     });
 };
 </script>
@@ -2579,7 +2590,26 @@ const handlePrintPdf = () => {
                         </div>
 
                         <!-- Action Buttons -->
-                        <div class="flex items-center gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <!-- Opt-in toggle for provisional warning banner -->
+                            <label
+                                v-if="hasWarningBanner"
+                                class="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-xs font-medium text-amber-900 cursor-pointer select-none dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+                            >
+                                <input
+                                    type="checkbox"
+                                    v-model="showWarningBox"
+                                    class="h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                                />
+                                <span>Show Warning Box</span>
+                            </label>
+                            <span
+                                v-if="hasWarningBanner && !showWarningBox"
+                                class="text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                            >
+                                Warning hidden for this export
+                            </span>
+
                             <!-- Download Excel -->
                             <button
                                 v-if="!isSalaryCertificate"

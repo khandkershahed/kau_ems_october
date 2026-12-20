@@ -22,6 +22,7 @@ const props = defineProps({
     customSubtitle: { type: String, default: '' },
     customDate: { type: String, default: '' },
     customYear: { type: [String, Number], default: '' },
+    showWarningBox: { type: Boolean, default: true },
 });
 
 const displayTitle = computed(() => props.customTitle || props.organizationName);
@@ -88,7 +89,7 @@ const totalInWords = computed(() => {
                 </div>
             </div>
 
-            <div v-if="reportType === 'Provisional Bank Advice'"
+            <div v-if="reportType === 'Provisional Bank Advice' && showWarningBox"
                  class="kau-bank-provisional-notice mt-3 mb-3 border border-amber-600 bg-amber-50 px-3 py-2 text-center font-bold text-amber-900">
                 <div>PROVISIONAL — NOT FOR BANK PAYMENT</div>
                 <div class="font-normal">Saved calculator snapshots only. This report does not certify a posted salary bill or bank settlement.</div>
