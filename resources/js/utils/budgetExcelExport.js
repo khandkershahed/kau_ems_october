@@ -32,7 +32,7 @@ const SUB_CATEGORY_LABELS_BN = {
     'Assistant Professor': 'সহকারী অধ্যাপক',
     Lecturer: 'প্রভাষক',
     'Grade 1-9': '৯ম গ্রেড থেকে তদূর্ধ্ব',
-    'Grade 10': '১০ম গ্রেড থেকে তদূর্ধ্ব',
+    'Grade 10': '১০ম গ্রেড',
     'Grade 11-16': '১৬তম গ্রেড থেকে তদূর্ধ্ব',
     'Grade 17-20': '২০তম গ্রেড থেকে তদূর্ধ্ব',
 };
@@ -85,7 +85,7 @@ const TOP_TABLE_GROUPS = [
         totalLabelEn: 'Total Officers =',
         items: [
             { markBn: '(ক)', markEn: '(a)', category: 'Officer', subCategory: 'Grade 1-9', labelBn: '৯ম গ্রেড থেকে তদূর্ধ্ব', labelEn: 'Grade 9 & Above' },
-            { markBn: '(খ)', markEn: '(b)', category: 'Officer', subCategory: 'Grade 10', labelBn: '১০ম গ্রেড থেকে তদূর্ধ্ব', labelEn: 'Grade 10 & Above' },
+            { markBn: '(খ)', markEn: '(b)', category: 'Officer', subCategory: 'Grade 10', labelBn: '১০ম গ্রেড', labelEn: 'Grade 10' },
         ],
     },
     {
@@ -108,8 +108,67 @@ const ASCII_FONT = 'Calibri';
 const UNICODE_BN_FONT = 'Kalpurush';
 const BIJOY_FONT = 'SutonnyMJ';
 const MONEY_FMT = '#,##0.00';
-const THIN_SIDE = { style: 'thin', color: { argb: 'FF000000' } };
+const REF_BLACK = 'FF000000';
+const REF_WHITE = 'FFFFFFFF';
+const REF_GRAY = 'FFD9D9D9';
+const REF_PEACH = 'FFFAC090';
+const REF_YELLOW = 'FFFFFF00';
+const DETAIL_YELLOW_COL_INDICES = [15, 16, 32]; // O (Annual Basic), P (Special Benefit), AF (Total Allowances)
+const THIN_SIDE = { style: 'thin', color: { argb: REF_BLACK } };
 const THIN_BORDER = { top: THIN_SIDE, left: THIN_SIDE, bottom: THIN_SIDE, right: THIN_SIDE };
+
+const JOB_STATUS_MAP = {
+    permanent: { unicode: 'Permanent', bijoy: 'স্থায়ী' },
+    study_leave_with_pay: { unicode: 'Study Leave (With Pay)', bijoy: 'বেতনসহ শিক্ষা ছুটি' },
+    study_leave_with_pay_with_increment: {
+        unicode: 'Study Leave (With Pay & Inc.)',
+        bijoy: 'বেতন ও ইনক্রিমেন্টসহ শিক্ষা ছুটি',
+    },
+    ad_hoc: { unicode: 'Ad Hoc', bijoy: 'এডহক' },
+    temporary: { unicode: 'Temporary', bijoy: 'অস্থায়ী' },
+};
+
+function formatJobStatus(raw, mode = 'unicode') {
+    const str = String(raw ?? '').trim();
+    if (!str) return '';
+    const key = str.toLowerCase().replace(/[\s-]+/g, '_');
+    const mapped = JOB_STATUS_MAP[key];
+    if (mapped) {
+        return mode === 'bijoy' ? mapped.bijoy : mapped.unicode;
+    }
+    if (BANGLA_REGEX.test(str)) {
+        return str;
+    }
+    return str
+        .split(/[_\s-]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+        .join(' ');
+}
+
+function formatIsoDate(raw) {
+    const str = String(raw ?? '').trim();
+    if (!str) return '';
+    const m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/);
+    if (m) {
+        return `${m[3]}-${m[2]}-${m[1]}`;
+    }
+    return str;
+}
+
+function formatGrade(raw, mode = 'unicode') {
+    const str = String(raw ?? '').trim();
+    if (!str) return '';
+    const m = str.match(/^(?:grade[\s_-]*)?(\d+)$/i);
+    if (m) {
+        const numStr = m[1];
+        if (mode === 'bijoy') {
+            return `গ্রেড-${toBanglaDigits(numStr)}`;
+        }
+        return `Grade ${numStr}`;
+    }
+    return str;
+}
 
 function num(v) {
     const n = Number(v || 0);
@@ -139,7 +198,7 @@ function resolveTextAndFont(raw, isBijoy) {
     return { value: str, fontName: BANGLA_REGEX.test(str) ? UNICODE_BN_FONT : ASCII_FONT };
 }
 
-function setStyledText(cell, raw, isBijoy, { size = 9, bold = false, italic = false, color = 'FF0F172A', align = null, fill = null, border = false } = {}) {
+function setStyledText(cell, raw, isBijoy, { size = 9, bold = false, italic = false, color = REF_BLACK, align = null, fill = null, border = false } = {}) {
     const { value, fontName } = resolveTextAndFont(raw, isBijoy);
     cell.value = value;
     cell.font = { name: fontName, size, bold, italic, color: { argb: color } };
@@ -215,8 +274,10 @@ function computeLineValues(m) {
     };
 }
 
-function applyRowBox(row, { fontName = ASCII_FONT, fontSize = 9, bold = false, fillColor = null, fontColor = 'FF0F172A', align = null, border = true }) {
-    row.eachCell({ includeEmpty: true }, (cell) => {
+function applyRowBox(row, { fontName = ASCII_FONT, fontSize = 9, bold = false, fillColor = null, fontColor = REF_BLACK, align = null, border = true, colCount = 0 }) {
+    const maxCol = Math.max(colCount, row.cellCount);
+    for (let c = 1; c <= maxCol; c++) {
+        const cell = row.getCell(c);
         cell.font = { name: fontName, size: fontSize, bold, color: { argb: fontColor } };
         if (fillColor) {
             cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillColor } };
@@ -227,7 +288,7 @@ function applyRowBox(row, { fontName = ASCII_FONT, fontSize = 9, bold = false, f
         if (align) {
             cell.alignment = align;
         }
-    });
+    }
 }
 
 function applyPageSetup(ws, freezeRows = 6, freezeCols = 0) {
@@ -348,7 +409,7 @@ export async function buildBudgetWorkbook(
         wsDetail.getCell('AA4'),
         '(একক টাকায়)',
         isBijoy,
-        { size: 9, italic: true, color: 'FF475569', align: { horizontal: 'right', vertical: 'middle' } }
+        { size: 9, italic: true, color: REF_BLACK, align: { horizontal: 'right', vertical: 'middle' } }
     );
     wsDetail.getRow(4).height = 16;
 
@@ -380,22 +441,28 @@ export async function buildBudgetWorkbook(
         fontName: headerFontName,
         fontSize: 9,
         bold: true,
-        fillColor: 'FF1E293B',
-        fontColor: 'FFFFFFFF',
+        fillColor: REF_WHITE,
+        fontColor: REF_BLACK,
         align: { horizontal: 'center', vertical: 'middle', wrapText: true },
     });
+    for (const cIdx of DETAIL_YELLOW_COL_INDICES) {
+        dHeaderRow.getCell(cIdx).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REF_YELLOW } };
+    }
 
     // Row 6: Column index row (1..33)
     const dIndexRow = wsDetail.addRow(Array.from({ length: 33 }, (_, i) => i + 1));
     dIndexRow.height = 18;
     applyRowBox(dIndexRow, {
         fontName: ASCII_FONT,
-        fontSize: 8,
-        bold: true,
-        fillColor: 'FFE2E8F0',
-        fontColor: 'FF334155',
+        fontSize: 9,
+        bold: false,
+        fillColor: REF_WHITE,
+        fontColor: REF_BLACK,
         align: { horizontal: 'center', vertical: 'middle' },
     });
+    for (const cIdx of DETAIL_YELLOW_COL_INDICES) {
+        dIndexRow.getCell(cIdx).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REF_YELLOW } };
+    }
 
     const subTotalRefs = {};
     const catSubtotalRows = {};
@@ -410,7 +477,7 @@ export async function buildBudgetWorkbook(
                 (l) => l.category_bucket === grp.category && l.sub_category_bucket === sub
             );
 
-            // Section header row
+            // Section header row (matches reference yellow section banner)
             const secLabelRaw = isBijoy
                 ? `${grp.labelBn} — ${SUB_CATEGORY_LABELS_BN[sub] || sub}`
                 : `${grp.labelBn} — ${SUB_CATEGORY_LABELS_BN[sub] || sub} (${grp.category} / ${sub})`;
@@ -422,16 +489,17 @@ export async function buildBudgetWorkbook(
                 fontName: headerFontName,
                 fontSize: 10,
                 bold: true,
-                fillColor: 'FFE0E7FF',
-                fontColor: 'FF1E1B4B',
+                fillColor: REF_YELLOW,
+                fontColor: REF_BLACK,
                 align: { horizontal: 'left', vertical: 'middle' },
+                colCount: 33,
             });
             setStyledText(wsDetail.getCell(`A${secRowNum}`), secLabelRaw, isBijoy, {
                 size: 10,
                 bold: true,
-                color: 'FF1E1B4B',
+                color: REF_BLACK,
                 align: { horizontal: 'left', vertical: 'middle' },
-                fill: 'FFE0E7FF',
+                fill: REF_YELLOW,
                 border: true,
             });
 
@@ -445,18 +513,23 @@ export async function buildBudgetWorkbook(
                     ? `${m.employee_name || ''} (${m.employee_code})`
                     : (m.employee_name || '');
                 const genderText = translateGender(m.gender, isBijoy);
+                const dobText = formatIsoDate(m.date_of_birth);
+                const joiningDateText = formatIsoDate(m.joining_date);
+                const currentPostJoiningText = formatIsoDate(m.present_post_joining_date || m.joining_date);
+                const gradeText = formatGrade(m.grade_name || m.grade_number || '', mode);
+                const postTypeText = formatJobStatus(m.appointment_type || m.job_status || '', mode);
 
                 const rowValues = [
                     sl++,                                                  // A: SL
                     displayName,                                           // B: Name (Code)
                     m.designation_name || '',                              // C: Designation
-                    m.date_of_birth || '',                                 // D: DOB
+                    dobText,                                               // D: DOB (DD-MM-YYYY)
                     genderText,                                            // E: Male/Female
                     m.department_name || '',                               // F: Department
-                    m.grade_name || '',                                    // G: Grade
-                    m.joining_date || '',                                  // H: Univ. Joining Date
-                    m.present_post_joining_date || m.joining_date || '',   // I: Current Post Joining Date
-                    m.appointment_type || '',                              // J: Post Type
+                    gradeText,                                             // G: Grade
+                    joiningDateText,                                       // H: Univ. Joining Date (DD-MM-YYYY)
+                    currentPostJoiningText,                                // I: Current Post Joining Date (DD-MM-YYYY)
+                    postTypeText,                                          // J: Post Type (formatted)
                     num(m.promotion_count),                                // K: Promotions Count
                     num(m.upgradation_count),                              // L: Upgradations Count
                     m.pay_scale_label || '',                               // M: Pay Scale
@@ -473,6 +546,8 @@ export async function buildBudgetWorkbook(
                 applyRowBox(r, {
                     fontName: ASCII_FONT,
                     fontSize: 9,
+                    fillColor: REF_WHITE,
+                    fontColor: REF_BLACK,
                     align: { vertical: 'middle', wrapText: true },
                 });
 
@@ -480,10 +555,13 @@ export async function buildBudgetWorkbook(
                 for (const colIdx of [2, 3, 4, 5, 6, 7, 8, 9, 10, 13]) {
                     const cell = r.getCell(colIdx);
                     const rawVal = cell.value;
+                    const isCenteredCol = colIdx === 4 || colIdx === 5 || colIdx === 7 || colIdx === 8 || colIdx === 9;
                     if (typeof rawVal === 'string' && rawVal !== '') {
                         setStyledText(cell, rawVal, isBijoy, {
                             size: 9,
-                            align: { vertical: 'middle', wrapText: true, horizontal: colIdx === 5 ? 'center' : 'left' },
+                            color: REF_BLACK,
+                            fill: REF_WHITE,
+                            align: { vertical: 'middle', wrapText: true, horizontal: isCenteredCol ? 'center' : 'left' },
                             border: true,
                         });
                     }
@@ -494,9 +572,13 @@ export async function buildBudgetWorkbook(
                 r.getCell(14).numFmt = MONEY_FMT;
                 r.getCell(14).alignment = { horizontal: 'right', vertical: 'middle' };
                 for (let c = 15; c <= 33; c++) {
-                    r.getCell(c).font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
-                    r.getCell(c).numFmt = MONEY_FMT;
-                    r.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
+                    const cell = r.getCell(c);
+                    cell.font = { name: ASCII_FONT, size: 9, color: { argb: REF_BLACK } };
+                    cell.numFmt = MONEY_FMT;
+                    cell.alignment = { horizontal: 'right', vertical: 'middle' };
+                    if (DETAIL_YELLOW_COL_INDICES.includes(c)) {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REF_YELLOW } };
+                    }
                 }
 
                 subTotals.count += 1;
@@ -519,14 +601,16 @@ export async function buildBudgetWorkbook(
                 fontName: ASCII_FONT,
                 fontSize: 9,
                 bold: true,
-                fillColor: 'FFF1F5F9',
-                fontColor: 'FF0F172A',
+                fillColor: REF_YELLOW,
+                fontColor: REF_BLACK,
                 align: { horizontal: 'right', vertical: 'middle' },
+                colCount: 33,
             });
             setStyledText(wsDetail.getCell(`A${sr}`), subLabelRaw, isBijoy, {
                 size: 9,
                 bold: true,
-                fill: 'FFF1F5F9',
+                color: REF_BLACK,
+                fill: REF_YELLOW,
                 align: { horizontal: 'left', vertical: 'middle' },
                 border: true,
             });
@@ -541,7 +625,8 @@ export async function buildBudgetWorkbook(
                 } else {
                     cell.value = 0;
                 }
-                cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+                cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: REF_BLACK } };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REF_YELLOW } };
                 cell.numFmt = MONEY_FMT;
                 cell.alignment = { horizontal: 'right', vertical: 'middle' };
             }
@@ -558,7 +643,7 @@ export async function buildBudgetWorkbook(
             }
         }
 
-        // Category total row
+        // Category total row (matches reference light gray fill FFD9D9D9)
         const catLabelRaw = isBijoy
             ? `মোট ${grp.labelBn} (${toBanglaDigits(catTotals.count)} জন)`
             : `মোট / TOTAL ${grp.category} (${grp.labelBn}) — ${catTotals.count} staff`;
@@ -571,14 +656,16 @@ export async function buildBudgetWorkbook(
             fontName: ASCII_FONT,
             fontSize: 9,
             bold: true,
-            fillColor: 'FFE2E8F0',
-            fontColor: 'FF0F172A',
+            fillColor: REF_GRAY,
+            fontColor: REF_BLACK,
             align: { horizontal: 'right', vertical: 'middle' },
+            colCount: 33,
         });
         setStyledText(wsDetail.getCell(`A${cr}`), catLabelRaw, isBijoy, {
             size: 9,
             bold: true,
-            fill: 'FFE2E8F0',
+            color: REF_BLACK,
+            fill: REF_GRAY,
             align: { horizontal: 'left', vertical: 'middle' },
             border: true,
         });
@@ -587,7 +674,8 @@ export async function buildBudgetWorkbook(
             const expr = subRowNumbers.map((rn) => `${colDef.detailCol}${rn}`).join('+');
             const cell = wsDetail.getCell(`${colDef.detailCol}${cr}`);
             cell.value = { formula: expr || '0', result: num(catTotals[colDef.key]) };
-            cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+            cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: REF_BLACK } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REF_GRAY } };
             cell.numFmt = MONEY_FMT;
             cell.alignment = { horizontal: 'right', vertical: 'middle' };
         }
@@ -595,7 +683,7 @@ export async function buildBudgetWorkbook(
         catSubtotalRows[grp.category] = { row: cr, ...catTotals };
     }
 
-    // Detail Grand Total row
+    // Detail Grand Total row (matches reference peach fill FFFAC090)
     const grandTotals = createZeroTotals();
     for (const grp of CATEGORY_ORDER) {
         const ct = catSubtotalRows[grp.category];
@@ -617,15 +705,16 @@ export async function buildBudgetWorkbook(
         fontName: ASCII_FONT,
         fontSize: 10,
         bold: true,
-        fillColor: 'FF0F172A',
-        fontColor: 'FFFFFFFF',
+        fillColor: REF_PEACH,
+        fontColor: REF_BLACK,
         align: { horizontal: 'right', vertical: 'middle' },
+        colCount: 33,
     });
     setStyledText(wsDetail.getCell(`A${gr}`), dGrandLabelRaw, isBijoy, {
         size: 10,
         bold: true,
-        color: 'FFFFFFFF',
-        fill: 'FF0F172A',
+        color: REF_BLACK,
+        fill: REF_PEACH,
         align: { horizontal: 'left', vertical: 'middle' },
         border: true,
     });
@@ -634,7 +723,8 @@ export async function buildBudgetWorkbook(
         const expr = CATEGORY_ORDER.map((g) => `${colDef.detailCol}${catSubtotalRows[g.category].row}`).join('+');
         const cell = wsDetail.getCell(`${colDef.detailCol}${gr}`);
         cell.value = { formula: expr, result: num(grandTotals[colDef.key]) };
-        cell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: REF_BLACK } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: REF_PEACH } };
         cell.numFmt = MONEY_FMT;
         cell.alignment = { horizontal: 'right', vertical: 'middle' };
     }
@@ -675,9 +765,9 @@ export async function buildBudgetWorkbook(
         wsTop.getCell('S2'),
         'ছক-০৩',
         isBijoy,
-        { size: 11, bold: true, align: { horizontal: 'right', vertical: 'middle' } }
+        { size: 13, bold: true, color: REF_BLACK, align: { horizontal: 'right', vertical: 'middle' } }
     );
-    wsTop.getRow(2).height = 18;
+    wsTop.getRow(2).height = 20;
 
     wsTop.mergeCells('A3:V3');
     setStyledText(
@@ -686,7 +776,7 @@ export async function buildBudgetWorkbook(
             ? `শিক্ষক, কর্মকর্তা ও কর্মচারীদের ${baseDate.fullBn} তারিখের মূল বেতনের ভিত্তিতে ${fyBn} অর্থবছরের সংশোধিত বাজেটে বেতন ও ভাতাদির সংক্ষিপ্ত বিবরণী (টপ শিট)`
             : `শিক্ষক, কর্মকর্তা ও কর্মচারীদের ${baseDate.fullBn} তারিখের মূল বেতনের ভিত্তিতে ${fyBn} অর্থবছরের সংশোধিত বাজেটে বেতন ও ভাতাদির সংক্ষিপ্ত বিবরণী (টপ শিট) — FY ${fyCode}`,
         isBijoy,
-        { size: 10, bold: true, align: { horizontal: 'center', vertical: 'middle' } }
+        { size: 11, bold: true, color: REF_BLACK, align: { horizontal: 'center', vertical: 'middle' } }
     );
     wsTop.getRow(3).height = 22;
 
@@ -695,11 +785,11 @@ export async function buildBudgetWorkbook(
         wsTop.getCell('R4'),
         '(একক টাকায়)',
         isBijoy,
-        { size: 9, italic: true, color: 'FF475569', align: { horizontal: 'right', vertical: 'middle' } }
+        { size: 9, italic: true, color: REF_BLACK, align: { horizontal: 'right', vertical: 'middle' } }
     );
     wsTop.getRow(4).height = 16;
 
-    // Row 5: 22 headers matching Top Table 3 & 4
+    // Row 5: 22 headers matching Top Table 3 & 4 (white background, bold black text, thin black borders)
     const topHeaders = [
         lbl('SL', 'ক্রমিক নং'),
         lbl('Description', 'বিবরণ'),
@@ -715,10 +805,10 @@ export async function buildBudgetWorkbook(
     tHeaderRow.height = 46;
     applyRowBox(tHeaderRow, {
         fontName: headerFontName,
-        fontSize: 9,
+        fontSize: 10,
         bold: true,
-        fillColor: 'FF1E293B',
-        fontColor: 'FFFFFFFF',
+        fillColor: REF_WHITE,
+        fontColor: REF_BLACK,
         align: { horizontal: 'center', vertical: 'middle', wrapText: true },
     });
 
@@ -732,38 +822,39 @@ export async function buildBudgetWorkbook(
     tIndexRow.height = 20;
     applyRowBox(tIndexRow, {
         fontName: ASCII_FONT,
-        fontSize: 8,
-        bold: true,
-        fillColor: 'FFE2E8F0',
-        fontColor: 'FF334155',
+        fontSize: 9,
+        bold: false,
+        fillColor: REF_WHITE,
+        fontColor: REF_BLACK,
         align: { horizontal: 'center', vertical: 'middle' },
     });
     if (isBijoy) {
-        tIndexRow.getCell(21).font = { name: BIJOY_FONT, size: 8, bold: true, color: { argb: 'FF334155' } };
-        tIndexRow.getCell(22).font = { name: BIJOY_FONT, size: 8, bold: true, color: { argb: 'FF334155' } };
+        tIndexRow.getCell(21).font = { name: BIJOY_FONT, size: 9, bold: false, color: { argb: REF_BLACK } };
+        tIndexRow.getCell(22).font = { name: BIJOY_FONT, size: 9, bold: false, color: { argb: REF_BLACK } };
     } else {
-        tIndexRow.getCell(21).font = { name: UNICODE_BN_FONT, size: 8, bold: true, color: { argb: 'FF334155' } };
+        tIndexRow.getCell(21).font = { name: UNICODE_BN_FONT, size: 9, bold: false, color: { argb: REF_BLACK } };
     }
 
     const topCatTotalRows = [];
 
     for (const grp of TOP_TABLE_GROUPS) {
-        // Category header row (e.g. 1| শিক্ষক)
+        // Category header row (e.g. 1| শিক্ষক) — white background, bold black text matching reference
         const hdrRow = wsTop.addRow(['']);
         const hr = hdrRow.number;
         applyRowBox(hdrRow, {
             fontName: ASCII_FONT,
             fontSize: 10,
             bold: true,
-            fillColor: 'FFE0E7FF',
-            fontColor: 'FF1E1B4B',
+            fillColor: REF_WHITE,
+            fontColor: REF_BLACK,
             align: { vertical: 'middle' },
+            colCount: 22,
         });
         setStyledText(wsTop.getCell(`A${hr}`), isBijoy ? grp.slBn : grp.slEn, isBijoy, {
             size: 10,
             bold: true,
-            color: 'FF1E1B4B',
-            fill: 'FFE0E7FF',
+            color: REF_BLACK,
+            fill: REF_WHITE,
             align: { horizontal: 'center', vertical: 'middle' },
             border: true,
         });
@@ -774,8 +865,8 @@ export async function buildBudgetWorkbook(
             {
                 size: 10,
                 bold: true,
-                color: 'FF1E1B4B',
-                fill: 'FFE0E7FF',
+                color: REF_BLACK,
+                fill: REF_WHITE,
                 align: { horizontal: 'left', vertical: 'middle' },
                 border: true,
             }
@@ -796,11 +887,16 @@ export async function buildBudgetWorkbook(
             applyRowBox(dataRow, {
                 fontName: ASCII_FONT,
                 fontSize: 9,
+                fillColor: REF_WHITE,
+                fontColor: REF_BLACK,
                 align: { vertical: 'middle' },
+                colCount: 22,
             });
 
             setStyledText(wsTop.getCell(`A${dr}`), '', isBijoy, {
                 size: 9,
+                color: REF_BLACK,
+                fill: REF_WHITE,
                 align: { horizontal: 'center', vertical: 'middle' },
                 border: true,
             });
@@ -812,6 +908,8 @@ export async function buildBudgetWorkbook(
                 isBijoy,
                 {
                     size: 9,
+                    color: REF_BLACK,
+                    fill: REF_WHITE,
                     align: { horizontal: 'left', vertical: 'middle' },
                     border: true,
                 }
@@ -820,7 +918,7 @@ export async function buildBudgetWorkbook(
             // Col C (3): Staff Count
             const countCell = wsTop.getCell(`C${dr}`);
             countCell.value = hasRef ? ref.count : 0;
-            countCell.font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
+            countCell.font = { name: ASCII_FONT, size: 9, color: { argb: REF_BLACK } };
             countCell.alignment = { horizontal: 'center', vertical: 'middle' };
             countCell.numFmt = '#,##0';
 
@@ -835,7 +933,7 @@ export async function buildBudgetWorkbook(
                 } else {
                     cell.value = 0;
                 }
-                cell.font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
+                cell.font = { name: ASCII_FONT, size: 9, color: { argb: REF_BLACK } };
                 cell.numFmt = MONEY_FMT;
                 cell.alignment = { horizontal: 'right', vertical: 'middle' };
             }
@@ -856,9 +954,10 @@ export async function buildBudgetWorkbook(
             fontName: ASCII_FONT,
             fontSize: 9,
             bold: true,
-            fillColor: 'FFF1F5F9',
-            fontColor: 'FF0F172A',
+            fillColor: REF_GRAY,
+            fontColor: REF_BLACK,
             align: { horizontal: 'right', vertical: 'middle' },
+            colCount: 22,
         });
 
         setStyledText(
@@ -868,7 +967,8 @@ export async function buildBudgetWorkbook(
             {
                 size: 9,
                 bold: true,
-                fill: 'FFF1F5F9',
+                color: REF_BLACK,
+                fill: REF_GRAY,
                 align: { horizontal: 'right', vertical: 'middle' },
                 border: true,
             }
@@ -876,7 +976,7 @@ export async function buildBudgetWorkbook(
 
         const cTotCell = wsTop.getCell(`C${tr}`);
         cTotCell.value = { formula: `SUM(C${startSub}:C${endSub})`, result: grpTotals.count };
-        cTotCell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+        cTotCell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: REF_BLACK } };
         cTotCell.alignment = { horizontal: 'center', vertical: 'middle' };
         cTotCell.numFmt = '#,##0';
 
@@ -886,7 +986,7 @@ export async function buildBudgetWorkbook(
                 formula: `SUM(${colDef.topCol}${startSub}:${colDef.topCol}${endSub})`,
                 result: num(grpTotals[colDef.key]),
             };
-            cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+            cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: REF_BLACK } };
             cell.numFmt = MONEY_FMT;
             cell.alignment = { horizontal: 'right', vertical: 'middle' };
         }
@@ -894,7 +994,7 @@ export async function buildBudgetWorkbook(
         topCatTotalRows.push(tr);
     }
 
-    // Grand Total row (সর্বমোট =)
+    // Grand Total row (সর্বমোট =) — matches reference peach fill FFFAC090
     const tGrandRow = wsTop.addRow(['']);
     const tgr = tGrandRow.number;
     tGrandRow.height = 24;
@@ -902,9 +1002,10 @@ export async function buildBudgetWorkbook(
         fontName: ASCII_FONT,
         fontSize: 10,
         bold: true,
-        fillColor: 'FF0F172A',
-        fontColor: 'FFFFFFFF',
+        fillColor: REF_PEACH,
+        fontColor: REF_BLACK,
         align: { horizontal: 'right', vertical: 'middle' },
+        colCount: 22,
     });
 
     setStyledText(
@@ -914,8 +1015,8 @@ export async function buildBudgetWorkbook(
         {
             size: 10,
             bold: true,
-            color: 'FFFFFFFF',
-            fill: 'FF0F172A',
+            color: REF_BLACK,
+            fill: REF_PEACH,
             align: { horizontal: 'right', vertical: 'middle' },
             border: true,
         }
@@ -926,7 +1027,7 @@ export async function buildBudgetWorkbook(
         formula: topCatTotalRows.map((rn) => `C${rn}`).join('+'),
         result: grandTotals.count,
     };
-    grandCountCell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    grandCountCell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: REF_BLACK } };
     grandCountCell.alignment = { horizontal: 'center', vertical: 'middle' };
     grandCountCell.numFmt = '#,##0';
 
@@ -936,7 +1037,7 @@ export async function buildBudgetWorkbook(
             formula: topCatTotalRows.map((rn) => `${colDef.topCol}${rn}`).join('+'),
             result: num(grandTotals[colDef.key]),
         };
-        cell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: REF_BLACK } };
         cell.numFmt = MONEY_FMT;
         cell.alignment = { horizontal: 'right', vertical: 'middle' };
     }
@@ -954,8 +1055,9 @@ export async function buildBudgetWorkbook(
         isBijoy,
         {
             size: 9,
+            bold: true,
             italic: true,
-            color: 'FF334155',
+            color: REF_BLACK,
             align: { horizontal: 'left', vertical: 'middle', wrapText: true },
         }
     );
@@ -989,7 +1091,7 @@ export async function buildBudgetWorkbook(
             ? 'ছক-০৩ এর বর্তমান জনবলের সারসংক্ষেপ থেকে সম্পূর্ণ আলাদা'
             : 'Kept strictly separate from Top Table 3 (ছক-০৩) existing staff summary',
         isBijoy,
-        { size: 10, italic: true, color: 'FF475569', align: { horizontal: 'center', vertical: 'middle' } }
+        { size: 10, italic: true, color: REF_BLACK, align: { horizontal: 'center', vertical: 'middle' } }
     );
     wsVacant.getRow(2).height = 18;
 
@@ -1015,8 +1117,8 @@ export async function buildBudgetWorkbook(
         fontName: headerFontName,
         fontSize: 9,
         bold: true,
-        fillColor: 'FF1E293B',
-        fontColor: 'FFFFFFFF',
+        fillColor: REF_WHITE,
+        fontColor: REF_BLACK,
         align: { horizontal: 'center', vertical: 'middle', wrapText: true },
     });
 
@@ -1042,7 +1144,7 @@ export async function buildBudgetWorkbook(
             num(p.grade_number),
             p.memo_no || '',
             p.ad_date_source || '',
-            p.expected_joining_date || '',
+            formatIsoDate(p.expected_joining_date),
             p.pay_scale_label || '',
             num(p.starting_basic),
             num(p.post_count),
@@ -1055,6 +1157,8 @@ export async function buildBudgetWorkbook(
         applyRowBox(row, {
             fontName: ASCII_FONT,
             fontSize: 9,
+            fillColor: REF_WHITE,
+            fontColor: REF_BLACK,
             align: { vertical: 'middle', wrapText: true },
         });
         for (const colIdx of [2, 3, 4, 6, 7, 8, 9]) {
@@ -1062,14 +1166,16 @@ export async function buildBudgetWorkbook(
             if (typeof cell.value === 'string' && cell.value !== '') {
                 setStyledText(cell, cell.value, isBijoy, {
                     size: 9,
-                    align: { vertical: 'middle', wrapText: true },
+                    color: REF_BLACK,
+                    fill: REF_WHITE,
+                    align: { vertical: 'middle', wrapText: true, horizontal: colIdx === 8 ? 'center' : 'left' },
                     border: true,
                 });
             }
         }
         row.getCell(10).numFmt = MONEY_FMT;
         for (let c = 12; c <= 15; c++) {
-            row.getCell(c).font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
+            row.getCell(c).font = { name: ASCII_FONT, size: 9, color: { argb: REF_BLACK } };
             row.getCell(c).numFmt = MONEY_FMT;
             row.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
         }
@@ -1090,9 +1196,10 @@ export async function buildBudgetWorkbook(
         fontName: ASCII_FONT,
         fontSize: 10,
         bold: true,
-        fillColor: 'FF0F172A',
-        fontColor: 'FFFFFFFF',
+        fillColor: REF_PEACH,
+        fontColor: REF_BLACK,
         align: { horizontal: 'right', vertical: 'middle' },
+        colCount: 15,
     });
     setStyledText(
         safeCell(wsVacant, 'A', vr),
@@ -1101,8 +1208,8 @@ export async function buildBudgetWorkbook(
         {
             size: 10,
             bold: true,
-            color: 'FFFFFFFF',
-            fill: 'FF0F172A',
+            color: REF_BLACK,
+            fill: REF_PEACH,
             align: { horizontal: 'left', vertical: 'middle' },
             border: true,
         }
@@ -1122,7 +1229,7 @@ export async function buildBudgetWorkbook(
         safeCell(wsVacant, 'O', vr).value = 0;
     }
     for (let c = 11; c <= 15; c++) {
-        vTotalRow.getCell(c).font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        vTotalRow.getCell(c).font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: REF_BLACK } };
         vTotalRow.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
         if (c >= 12) vTotalRow.getCell(c).numFmt = MONEY_FMT;
     }
