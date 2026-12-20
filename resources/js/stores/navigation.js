@@ -10,7 +10,8 @@ export const useNavigationStore = defineStore('navigation', () => {
         salary: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" /></svg>`,
         reports: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>`,
         employee: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>`,
-        archive: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" /></svg>`
+        archive: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" /></svg>`,
+        budget: `<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>`
     };
 
     // Canonical navigation menu structure
@@ -207,6 +208,20 @@ export const useNavigationStore = defineStore('navigation', () => {
             ]
         },
         {
+            title: 'Budget Management',
+            icon: icons.budget,
+            children: [
+                {
+                    title: 'Budget Calculation',
+                    routeName: 'budget.index',
+                    activePattern: 'budget.*',
+                    category: 'Budget Management',
+                    keywords: ['budget', 'fy 2026-27', 'revised budget', 'ছক-০৩', 'ছক-৩.১', 'ছক-৩.২', 'vacant posts', 'excel'],
+                    description: 'Revised budget workspace, Top Table, existing staff overrides, bilingual warnings & vacant posts'
+                }
+            ]
+        },
+        {
             title: 'Reports',
             icon: icons.reports,
             children: [
@@ -233,14 +248,6 @@ export const useNavigationStore = defineStore('navigation', () => {
                     category: 'Reports',
                     keywords: ['salary bill email', 'delivery', 'sent', 'pending', 'failed', 'retry'],
                     description: 'Review and retry salary bill email deliveries'
-                },
-                {
-                    title: 'FY 2026-27 Budget',
-                    routeName: 'budget.index',
-                    activePattern: 'budget.*',
-                    category: 'Reports',
-                    keywords: ['budget', 'fy 2026-27', 'revised budget', 'ছক-০৩', 'ছক-৩.১', 'ছক-৩.২', 'vacant posts', 'excel'],
-                    description: 'FY 2026-27 revised budget workspace, Top Table, existing staff overrides & vacant posts'
                 }
             ]
         },

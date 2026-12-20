@@ -25,6 +25,7 @@ final class BudgetWorkspaceControllerTest extends TestCase
 
         $this->buildSchema();
         (require database_path('migrations/2026_12_19_000001_create_budget_tables.php'))->up();
+        (require database_path('migrations/2026_12_20_000001_upgrade_budget_dynamic_slices_and_policy.php'))->up();
         $this->seedFixtures();
 
         $this->admin = User::findOrFail(1);
@@ -255,46 +256,95 @@ final class BudgetWorkspaceControllerTest extends TestCase
                 ->has('vacantPosts', 1)
             );
 
-        // 4) PATCH FY-scoped 3-slice override: 5×35500 + 1×48000 + 6×50400 = 527900, 5×3550 SB = 17750
+        // 4) PATCH dynamic 4-slice Basic Pay (decimal months: 3 + 2.5 + 0.5 + 6 = 12) & multi-slice allowances
         $this->actingAs($this->admin)
             ->patchJson(route('budget.lines.update', $line->id), [
                 'present_post_joining_date' => '2024-07-01',
                 'appointment_type' => 'Direct',
                 'promotion_count' => 1,
                 'upgradation_count' => 0,
-                'basic_slice_1_months' => 5,
-                'basic_slice_1_rate' => 35500,
-                'basic_slice_2_months' => 1,
-                'basic_slice_2_rate' => 48000,
-                'basic_slice_3_months' => 6,
-                'basic_slice_3_rate' => 50400,
-                'special_benefit_months' => 5,
-                'special_benefit_rate' => 3550,
-                'allowance_overrides_json' => [
-                    'others_allowance' => ['months' => 12, 'monthly_rate' => 1000],
+                'basic_slices' => [
+                    ['label' => 'Jul–Sep 2026', 'months' => 3, 'rate' => 35500],
+                    ['label' => 'Oct–mid Dec', 'months' => 2.5, 'rate' => 40000],
+                    ['label' => 'Late Dec', 'months' => 0.5, 'rate' => 48000],
+                    ['label' => 'Jan–Jun 2027', 'months' => 6, 'rate' => 50400],
                 ],
-                'override_note' => 'Mid-year study leave return',
+                'special_benefit_slices' => [
+                    ['label' => 'Jul–Nov 2026', 'months' => 5, 'rate' => 3550],
+                ],
+                'allowance_overrides' => [
+                    'others_allowance' => [
+                        'kind' => 'monthly',
+                        'slices' => [
+                            ['label' => 'Jul–Dec', 'months' => 6, 'rate' => 1000],
+                            ['label' => 'Jan–Jun', 'months' => 6, 'rate' => 1500],
+                        ],
+                    ],
+                    'festival_bonus' => [
+                        'kind' => 'multiplier',
+                        'count' => 2,
+                        'base' => 35500,
+                    ],
+                    'bangla_new_year_allowance' => [
+                        'kind' => 'percentage',
+                        'percent' => 20,
+                        'base' => 35500,
+                    ],
+                ],
+                'override_note' => '4-slice mid-year study leave return',
             ])
             ->assertOk();
 
+        // 3×35500 + 2.5×40000 + 0.5×48000 + 6×50400 = 106500 + 100000 + 24000 + 302400 = 532900
         $line->refresh();
         $this->assertTrue($line->is_overridden);
-        $this->assertSame(527900.0, $line->annual_basic_total);
+        $this->assertCount(4, $line->basic_slices_json);
+        $this->assertSame(532900.0, $line->annual_basic_total);
         $this->assertSame(17750.0, $line->special_benefit_total);
-        $this->assertSame(12000.0, $line->others_allowance);
-        $expectedAf = round($line->house_rent_allowance + $line->festival_bonus + $line->bangla_new_year_allowance + $line->recreation_allowance + 12000.0, 2);
+        $this->assertSame(15000.0, $line->others_allowance); // 6×1000 + 6×1500
+        $this->assertNotNull($line->override_audit_json);
+        $this->assertSame($this->admin->id, $line->override_audit_json['updated_by']);
+        // 532900 < 12×48000 (576000) => UNDER_BUDGET_BASIC bilingual warning emitted
+        $codes = array_column($line->warnings_json ?? [], 'code');
+        $this->assertContains('UNDER_BUDGET_BASIC', $codes);
+
+        $expectedAf = round($line->house_rent_allowance + 71000.0 + 7100.0 + $line->recreation_allowance + 15000.0, 2);
         $this->assertSame($expectedAf, $line->total_allowances);
-        $this->assertSame(round(527900.0 + 17750.0 + $expectedAf, 2), $line->grand_total);
+        $this->assertSame(round(532900.0 + 17750.0 + $expectedAf, 2), $line->grand_total);
 
         // 5) Recalculate WITHOUT reset_overrides preserves overridden row
         $this->actingAs($this->admin)
-            ->postJson(route('budget.recalculate'), ['fy' => '2026-27', 'reset_overrides' => false])
+            ->postJson(route('budget.recalculate'), ['fiscal_year' => '2026-27', 'reset_overrides' => false])
             ->assertOk()
             ->assertJsonPath('result.skipped_overridden', 1);
 
-        $this->assertSame(527900.0, BudgetEmployeeLine::findOrFail($line->id)->annual_basic_total);
+        $this->assertSame(532900.0, BudgetEmployeeLine::findOrFail($line->id)->annual_basic_total);
 
-        // 6) Update & Delete vacant post cleanly
+        // 6) DB-driven FY creation & switching without corrupting 2026-27
+        $this->actingAs($this->admin)
+            ->postJson(route('budget.fiscal-years.store'), [
+                'code' => '2027-28',
+                'start_date' => '2027-07-01',
+                'end_date' => '2028-06-30',
+                'notes' => 'Draft next FY',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('fiscalYear.code', '2027-28');
+
+        $this->actingAs($this->admin)
+            ->get(route('budget.index', ['fiscal_year' => '2027-28']))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Budget/Index')
+                ->where('fiscalYear.code', '2027-28')
+                ->has('fiscalYears', 2)
+                ->where('summary.total_employees', 0)
+            );
+
+        // 2026-27 remains completely untouched
+        $this->assertSame(532900.0, BudgetEmployeeLine::where('budget_fiscal_year_id', $this->fy->id)->where('user_id', 1)->firstOrFail()->annual_basic_total);
+
+        // 7) Update & Delete vacant post cleanly
         $this->actingAs($this->admin)
             ->patchJson(route('budget.vacant-posts.update', $postId), [
                 'category' => 'Teacher',
@@ -315,5 +365,98 @@ final class BudgetWorkspaceControllerTest extends TestCase
             ->assertOk();
 
         $this->assertSame(0, BudgetVacantPost::count());
+    }
+
+    public function test_bulk_update_saves_multiple_rows_transactionally_and_preserves_untouched(): void
+    {
+        // Add second and third active employees
+        foreach ([2 => '10002', 3 => '10003'] as $uid => $code) {
+            DB::table('users')->insert([
+                'id' => $uid,
+                'name' => "Employee {$uid}",
+                'email' => "emp{$uid}@example.test",
+                'gender' => 'Male',
+                'isActive' => 1,
+            ]);
+            DB::table('user_user_categories')->insert(['user_id' => $uid, 'user_category_id' => 1]);
+            $jdId = DB::table('joining_dates')->insertGetId(['user_id' => $uid, 'joining_date' => '2022-01-01']);
+            DB::table('bids')->insert(['user_id' => $uid, 'date_of_birth' => '1990-01-01']);
+            DB::table('employee_infos')->insert([
+                'user_id' => $uid,
+                'department_office_id' => 1,
+                'joining_date_id' => $jdId,
+                'pay_scale_id' => 1,
+                'payroll_group_id' => 1,
+                'employeeCode' => $code,
+                'jobStatus' => 'permanent',
+                'holdIncrement' => 0,
+                'additionObjects' => json_encode([]),
+                'substractionObjects' => json_encode([]),
+            ]);
+            DB::table('salary_generates')->insert([
+                'user_id' => $uid,
+                'grade' => 'Grade 6',
+                'salaryGenerationYear' => 2026,
+                'monthId' => '11',
+                'salaryAllowanceCalcObject' => json_encode([
+                    ['payroll_component_type_id' => 1, 'name' => 'Basic Pay', 'current_amount' => 40000, 'arrear_amount' => 0, 'calculated_amount' => 40000],
+                ]),
+                'salaryDeductionCalcObject' => json_encode([]),
+            ]);
+        }
+
+        $this->actingAs($this->admin)
+            ->postJson(route('budget.recalculate'), ['fiscal_year' => '2026-27'])
+            ->assertOk()
+            ->assertJsonPath('result.created', 3);
+
+        $line1 = BudgetEmployeeLine::where('user_id', 1)->firstOrFail();
+        $line2 = BudgetEmployeeLine::where('user_id', 2)->firstOrFail();
+        $line3 = BudgetEmployeeLine::where('user_id', 3)->firstOrFail();
+        $untouchedTotal = $line3->grand_total;
+
+        // Bulk update ONLY lines 1 and 2 via Sheet View endpoint
+        $this->actingAs($this->admin)
+            ->postJson(route('budget.lines.bulk-update'), [
+                'fiscal_year' => '2026-27',
+                'lines' => [
+                    [
+                        'id' => $line1->id,
+                        'annual_basic_total' => 600000,
+                        'special_benefit_total' => 0,
+                        'others_allowance' => 5000,
+                    ],
+                    [
+                        'id' => $line2->id,
+                        'annual_basic_total' => 480000,
+                        'special_benefit_total' => 12000,
+                        'medical_allowance' => 24000,
+                        'others_allowance' => 3000,
+                    ],
+                ],
+            ])
+            ->assertOk()
+            ->assertJsonPath('updated_count', 2);
+
+        $line1->refresh();
+        $line2->refresh();
+        $line3->refresh();
+
+        $this->assertTrue($line1->is_overridden);
+        $this->assertSame(600000.0, $line1->annual_basic_total);
+        $this->assertSame(5000.0, $line1->others_allowance);
+        $this->assertSame('sheet_view_bulk', $line1->override_audit_json['source']);
+
+        $this->assertTrue($line2->is_overridden);
+        $this->assertSame(480000.0, $line2->annual_basic_total);
+        $this->assertSame(12000.0, $line2->special_benefit_total);
+        $this->assertSame(24000.0, $line2->medical_allowance);
+        $this->assertSame(3000.0, $line2->others_allowance);
+        $this->assertSame(round($line2->annual_basic_total + $line2->special_benefit_total + $line2->total_allowances, 2), $line2->grand_total);
+        $this->assertSame('sheet_view_bulk', $line2->override_audit_json['source']);
+
+        // Line 3 remains untouched and not overridden
+        $this->assertFalse($line3->is_overridden);
+        $this->assertSame($untouchedTotal, $line3->grand_total);
     }
 }

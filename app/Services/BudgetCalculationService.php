@@ -12,12 +12,33 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * FY 2026-27 Revised Budget calculation engine.
+ * FY 2026-27+ Revised Budget calculation engine.
  * Strictly read-only against payroll, fixation, and salary_generates tables.
  * Persists calculated projections ONLY to budget_employee_lines.
  */
 final class BudgetCalculationService
 {
+    public const MONTHLY_ALLOWANCE_COLUMNS = [
+        'charge_allowance',
+        'conveyance_allowance',
+        'education_allowance',
+        'hill_allowance',
+        'house_rent_allowance',
+        'medical_allowance',
+        'mobile_allowance',
+        'telephone_allowance',
+        'tiffin_allowance',
+        'washing_allowance',
+        'intern_allowance',
+        'others_allowance',
+    ];
+
+    public const NON_MONTHLY_ALLOWANCE_COLUMNS = [
+        'festival_bonus',
+        'recreation_allowance',
+        'bangla_new_year_allowance',
+    ];
+
     public const ALLOWANCE_COLUMNS = [
         'charge_allowance',
         'conveyance_allowance',
@@ -36,6 +57,64 @@ final class BudgetCalculationService
         'others_allowance',
     ];
 
+    /**
+     * Default policy configuration matching verified FY 2026-27 rules.
+     *
+     * @return array<string, int|float>
+     */
+    public static function defaultPolicyConfig(): array
+    {
+        return [
+            'source_payroll_year' => 2026,
+            'source_payroll_month' => 11,
+            'bonus_base_year' => 2026,
+            'bonus_base_month' => 6,
+            'boishakhi_percent' => 20,
+            'festival_bonus_count' => 2,
+            'recreation_cycle_years' => 3,
+            'special_benefit_grade_1_9_pct' => 10,
+            'special_benefit_grade_10_20_pct' => 15,
+        ];
+    }
+
+    /**
+     * Resolve effective FY policy by merging DB policy_config_json with defaults.
+     *
+     * @return array<string, int|float>
+     */
+    public static function resolvePolicy(BudgetFiscalYear $fy): array
+    {
+        $defaults = self::defaultPolicyConfig();
+        $raw = is_array($fy->policy_config_json) ? $fy->policy_config_json : [];
+
+        return [
+            'source_payroll_year' => (int) ($raw['source_payroll_year'] ?? $defaults['source_payroll_year']),
+            'source_payroll_month' => (int) ($raw['source_payroll_month'] ?? $defaults['source_payroll_month']),
+            'bonus_base_year' => (int) ($raw['bonus_base_year'] ?? $defaults['bonus_base_year']),
+            'bonus_base_month' => (int) ($raw['bonus_base_month'] ?? $defaults['bonus_base_month']),
+            'boishakhi_percent' => (float) ($raw['boishakhi_percent'] ?? $defaults['boishakhi_percent']),
+            'festival_bonus_count' => (float) ($raw['festival_bonus_count'] ?? $defaults['festival_bonus_count']),
+            'recreation_cycle_years' => max(1, (int) ($raw['recreation_cycle_years'] ?? $defaults['recreation_cycle_years'])),
+            'special_benefit_grade_1_9_pct' => (float) ($raw['special_benefit_grade_1_9_pct'] ?? $defaults['special_benefit_grade_1_9_pct']),
+            'special_benefit_grade_10_20_pct' => (float) ($raw['special_benefit_grade_10_20_pct'] ?? $defaults['special_benefit_grade_10_20_pct']),
+        ];
+    }
+
+    /**
+     * Build a structured bilingual warning entry.
+     *
+     * @return array{code: string, en: string, bn: string, severity: string}
+     */
+    public static function makeWarning(string $code, string $en, string $bn, string $severity = 'warning'): array
+    {
+        return [
+            'code' => $code,
+            'en' => $en,
+            'bn' => $bn,
+            'severity' => $severity,
+        ];
+    }
+
     public function __construct(
         private readonly ApprovedFixationResolver $fixationResolver,
         private readonly MonthlySalarySetupService $setupService
@@ -45,15 +124,6 @@ final class BudgetCalculationService
     /**
      * Extract pure CURRENT (non-arrear) monthly allowance amounts from a
      * salary_generates.salaryAllowanceCalcObject payload.
-     *
-     * Supports both writers:
-     * 1) Workspace writer: stores current_amount & arrear_amount separately
-     *    while calculated_amount is the merged total (current + arrear).
-     * 2) Phase 5 posting writer: appends separate arrear rows flagged by
-     *    arrear_phase5 / arrear_snapshot_id / arrear_monthly_adjustment /
-     *    monthly_adjustment_id / "(Arrear)" in name.
-     *
-     * Matches each item by payroll_component_type_id first, then case-insensitive name.
      *
      * @param mixed $payload JSON string or decoded array
      * @param array<int, string> $typeNamesById Map of payroll_component_type_id => name
@@ -199,8 +269,14 @@ final class BudgetCalculationService
      */
     public function recalculateForFiscalYear(BudgetFiscalYear $fy, bool $resetOverrides = false): array
     {
+        $policy = self::resolvePolicy($fy);
         $fyStart = CarbonImmutable::parse($fy->start_date)->startOfDay();
         $fyEnd = CarbonImmutable::parse($fy->end_date)->startOfDay();
+
+        $srcYear = (int) $policy['source_payroll_year'];
+        $srcMonth = (int) $policy['source_payroll_month'];
+        $baseYear = (int) $policy['bonus_base_year'];
+        $baseMonth = (int) $policy['bonus_base_month'];
 
         $roster = $this->loadActiveRoster();
         $userIds = array_map(static fn ($row): int => (int) $row->user_id, $roster);
@@ -225,23 +301,22 @@ final class BudgetCalculationService
             ->get()
             ->keyBy('user_id');
 
-        $novBills = $this->loadBillsByUser($userIds, 2026, '11');
-        $juneBills = $this->loadBillsByUser($userIds, 2026, '6');
+        $novBills = $this->loadBillsByUser($userIds, $srcYear, (string) $srcMonth);
+        $juneBills = $this->loadBillsByUser($userIds, $baseYear, (string) $baseMonth);
 
-        // Fallback via MonthlySalarySetupService ONLY for active employees lacking a 2026-11 bill
         $missingNovIds = array_values(array_filter(
             $userIds,
             static fn (int $uid): bool => !isset($novBills[$uid])
         ));
         $setupFallbacks = $missingNovIds !== []
-            ? $this->setupService->getSummariesForUsers($missingNovIds, 2026, 11)
+            ? $this->setupService->getSummariesForUsers($missingNovIds, $srcYear, $srcMonth)
             : [];
 
         $jul2026Fixations = Schema::hasTable('salary_fixation_pay_schedules') && Schema::hasTable('salary_fixations')
-            ? $this->fixationResolver->forUsers($userIds, 2026, 7)
+            ? $this->fixationResolver->forUsers($userIds, $fyStart->year, $fyStart->month)
             : [];
         $jan2027Fixations = Schema::hasTable('salary_fixation_pay_schedules') && Schema::hasTable('salary_fixations')
-            ? $this->fixationResolver->forUsers($userIds, 2027, 1)
+            ? $this->fixationResolver->forUsers($userIds, $fyStart->year + 1, 1)
             : [];
         $approvedOldBasics = $this->loadApprovedOldBasics($userIds);
 
@@ -252,6 +327,7 @@ final class BudgetCalculationService
 
         DB::transaction(function () use (
             $fy,
+            $policy,
             $fyStart,
             $fyEnd,
             $roster,
@@ -280,6 +356,7 @@ final class BudgetCalculationService
 
                 $computed = $this->computeEmployeeLine(
                     $emp,
+                    $policy,
                     $fyStart,
                     $fyEnd,
                     $typeNamesById,
@@ -302,7 +379,7 @@ final class BudgetCalculationService
                 if ($existing) {
                     if ($resetOverrides) {
                         $attributes['override_note'] = null;
-                        $attributes['allowance_overrides_json'] = null;
+                        $attributes['override_audit_json'] = null;
                     }
                     $existing->fill($attributes);
                     $existing->save();
@@ -324,8 +401,9 @@ final class BudgetCalculationService
     }
 
     /**
-     * Compute a single active employee's FY budget line attributes.
+     * Compute a single active employee's FY budget line attributes with pre-populated dynamic slices.
      *
+     * @param array<string, int|float> $policy
      * @param array<int, string> $typeNamesById
      * @param array<string, mixed>|null $setupFallback
      * @param array<string, mixed>|null $jul26Fix
@@ -334,6 +412,7 @@ final class BudgetCalculationService
      */
     private function computeEmployeeLine(
         object $emp,
+        array $policy,
         CarbonImmutable $fyStart,
         CarbonImmutable $fyEnd,
         array $typeNamesById,
@@ -347,27 +426,55 @@ final class BudgetCalculationService
         $warnings = [];
         $uid = (int) $emp->user_id;
 
+        $srcPeriod = sprintf('%04d-%02d', $policy['source_payroll_year'], $policy['source_payroll_month']);
+        $bonusPeriod = sprintf('%04d-%02d', $policy['bonus_base_year'], $policy['bonus_base_month']);
+        $fyStartYear = $fyStart->year;
+        $fyEndYear = $fyEnd->year;
+
+        $deptName = trim((string) ($emp->department_name ?? ''));
+        if ($deptName !== '' && in_array(strtolower($deptName), ['invalid', 'n/a', 'unknown'], true)) {
+            $warnings[] = self::makeWarning(
+                'INVALID_DEPARTMENT',
+                sprintf('Department is marked "%s". Please verify employee profile.', $deptName),
+                sprintf('বিভাগ/দপ্তরের নাম "%s" হিসেবে আছে। অনুগ্রহ করে কর্মচারীর প্রোফাইল যাচাই করুন।', $deptName),
+                'warning'
+            );
+        }
+
         $normalizedJobStatus = strtolower(str_replace(['-', ' ', '_'], '', (string) ($emp->job_status ?? '')));
         $isHoldIncrement = (bool) ($emp->hold_increment ?? false);
         $isAdHoc = str_contains($normalizedJobStatus, 'adhoc');
         $isStudyLeaveWithPay = in_array($normalizedJobStatus, ['studyleavewithpay', 'leavewithpay'], true);
         $isFrozenBasic = $isHoldIncrement || $isAdHoc || $isStudyLeaveWithPay;
 
-        // 1) Pure CURRENT extraction for 2026-11
+        // 1) Pure CURRENT extraction for source payroll month (default 2026-11)
         if ($novBill !== null) {
             $novCurrent = $this->extractCurrentAllowanceAmounts(
                 $novBill->salaryAllowanceCalcObject,
                 $typeNamesById
             );
+            $sourceLabel = $srcPeriod . ' Current';
         } elseif ($setupFallback !== null) {
-            $warnings[] = 'Missing 2026-11 salary_generates row; used MonthlySalarySetupService current_amount fallback.';
+            $warnings[] = self::makeWarning(
+                'MISSING_NOV_BILL_FALLBACK',
+                sprintf('Missing %s salary bill; used MonthlySalarySetupService current_amount fallback.', $srcPeriod),
+                sprintf('%s মাসের বেতন বিল পাওয়া যায়নি; MonthlySalarySetupService থেকে বর্তমান পরিমাণ নেওয়া হয়েছে।', $srcPeriod),
+                'warning'
+            );
             $novCurrent = $this->extractCurrentAllowanceAmounts(
                 $setupFallback['allowances'] ?? [],
                 $typeNamesById
             );
+            $sourceLabel = $srcPeriod . ' Setup Fallback';
         } else {
-            $warnings[] = 'Missing 2026-11 salary_generates row and MonthlySalarySetupService fallback.';
+            $warnings[] = self::makeWarning(
+                'MISSING_NOV_BILL_AND_FALLBACK',
+                sprintf('Missing %s salary bill and setup fallback; monthly rates defaulted to 0.', $srcPeriod),
+                sprintf('%s মাসের বেতন বিল ও সেটআপ ফলব্যাক উভয়ই অনুপস্থিত; মাসিক হার ০ ধরা হয়েছে।', $srcPeriod),
+                'error'
+            );
             $novCurrent = $this->extractCurrentAllowanceAmounts([], $typeNamesById);
+            $sourceLabel = 'Missing ' . $srcPeriod;
         }
 
         $novCurrentBasic = round((float) ($novCurrent['basic'] ?? 0.0), 2);
@@ -380,79 +487,161 @@ final class BudgetCalculationService
             $novBill?->grade ?? null
         );
 
-        // 3) 3-slice Basic Pay (Col O)
+        // 3) Dynamic Basic Pay Slices (pre-populated with 3 slices by default)
         $jul26Basic = $jul26Fix !== null ? round((float) $jul26Fix['basic'], 2) : null;
         $jan27Basic = $jan27Fix !== null ? round((float) $jan27Fix['basic'], 2) : null;
 
         if ($isFrozenBasic) {
-            $slice1Months = 12;
-            $slice1Rate = $novCurrentBasic;
-            $slice2Months = 0;
-            $slice2Rate = 0.0;
-            $slice3Months = 0;
-            $slice3Rate = 0.0;
+            $basicSlices = [
+                ['label' => "Jul {$fyStartYear}–Jun {$fyEndYear}", 'months' => 12.0, 'rate' => $novCurrentBasic],
+                ['label' => 'Custom Slice 2', 'months' => 0.0, 'rate' => 0.0],
+                ['label' => 'Custom Slice 3', 'months' => 0.0, 'rate' => 0.0],
+            ];
         } else {
-            $slice1Months = 6;
             $slice1Rate = $jul26Basic ?? $novCurrentBasic;
-            $slice2Months = 6;
             $slice2Rate = $jan27Basic ?? $slice1Rate;
-            $slice3Months = 0;
-            $slice3Rate = 0.0;
 
             if ($jul26Basic === null) {
-                $warnings[] = 'Missing approved 2026-07-01 fixation basic; used 2026-11 current basic for Slice 1.';
+                $warnings[] = self::makeWarning(
+                    'MISSING_JUL_FIXATION',
+                    sprintf('Missing approved %d-07-01 fixation basic; used %s current basic for Slice 1.', $fyStartYear, $srcPeriod),
+                    sprintf('%d-07-01 অনুমোদিত ফিক্সেশন মূল বেতন পাওয়া যায়নি; স্লাইস ১-এ %s-এর বর্তমান মূল বেতন ব্যবহার করা হয়েছে।', $fyStartYear, $srcPeriod),
+                    'warning'
+                );
             }
             if ($jan27Basic === null) {
-                $warnings[] = 'Missing approved 2027-01-01 fixation basic; reused Slice 1 rate for Slice 2.';
+                $warnings[] = self::makeWarning(
+                    'MISSING_JAN_FIXATION',
+                    sprintf('Missing approved %d-01-01 fixation basic; reused Slice 1 rate for Slice 2.', $fyEndYear),
+                    sprintf('%d-01-01 অনুমোদিত ফিক্সেশন মূল বেতন পাওয়া যায়নি; স্লাইস ২-এ স্লাইস ১-এর হার পুনর্ব্যবহার করা হয়েছে।', $fyEndYear),
+                    'warning'
+                );
             }
+
+            $basicSlices = [
+                ['label' => "Jul–Dec {$fyStartYear}", 'months' => 6.0, 'rate' => $slice1Rate],
+                ['label' => "Jan–Jun {$fyEndYear}", 'months' => 6.0, 'rate' => $slice2Rate],
+                ['label' => 'Custom Slice 3', 'months' => 0.0, 'rate' => 0.0],
+            ];
         }
 
-        $annualBasicTotal = round(
-            ($slice1Months * $slice1Rate)
-            + ($slice2Months * $slice2Rate)
-            + ($slice3Months * $slice3Rate),
-            2
-        );
+        $slice1Months = (float) $basicSlices[0]['months'];
+        $slice1Rate = (float) $basicSlices[0]['rate'];
+        $slice2Months = (float) $basicSlices[1]['months'];
+        $slice2Rate = (float) $basicSlices[1]['rate'];
+        $slice3Months = (float) $basicSlices[2]['months'];
+        $slice3Rate = (float) $basicSlices[2]['rate'];
 
-        // 4) Special Benefit (Col P)
-        $sbMonths = 0;
+        $annualBasicTotal = round(array_reduce(
+            $basicSlices,
+            static fn (float $sum, array $s): float => $sum + ((float) $s['months'] * (float) $s['rate']),
+            0.0
+        ), 2);
+
+        $basicMonthsSum = array_reduce($basicSlices, static fn (float $sum, array $s): float => $sum + (float) $s['months'], 0.0);
+        if (abs($basicMonthsSum - 12.0) > 0.001) {
+            $warnings[] = self::makeWarning(
+                'BASIC_MONTHS_NOT_12',
+                sprintf('Basic Pay slice months sum to %s (expected 12).', rtrim(rtrim(number_format($basicMonthsSum, 2, '.', ''), '0'), '.')),
+                sprintf('মূল বেতনের স্লাইস মাসের যোগফল %s (প্রত্যাশিত ১২ মাস)।', rtrim(rtrim(number_format($basicMonthsSum, 2, '.', ''), '0'), '.')),
+                'warning'
+            );
+        }
+
+        if ($novCurrentBasic > 0.0 && $annualBasicTotal + 0.01 < round($novCurrentBasic * 12, 2)) {
+            $warnings[] = self::makeWarning(
+                'UNDER_BUDGET_BASIC',
+                sprintf(
+                    'Annual Basic (%.2f) is below 12 × %s current basic (%.2f). Check for under-budgeting.',
+                    $annualBasicTotal,
+                    $srcPeriod,
+                    round($novCurrentBasic * 12, 2)
+                ),
+                sprintf(
+                    'বার্ষিক মূল বেতন (%.2f) %s-এর বর্তমান মূল বেতনের ১২ গুণের (%.2f) চেয়ে কম। কম বাজেটিং যাচাই করুন।',
+                    $annualBasicTotal,
+                    $srcPeriod,
+                    round($novCurrentBasic * 12, 2)
+                ),
+                'error'
+            );
+        }
+
+        // 4) Dynamic Special Benefit Slices (Col P)
+        $sbMonths = 0.0;
         $sbRate = 0.0;
         $sbEligible = $isStudyLeaveWithPay || ($isAdHoc && $novCurrentSB > 0.0);
 
+        $pct1to9 = ((float) $policy['special_benefit_grade_1_9_pct']) / 100.0;
+        $pct10to20 = ((float) $policy['special_benefit_grade_10_20_pct']) / 100.0;
+
         if ($sbEligible) {
-            $sbMonths = 12;
+            $sbMonths = 12.0;
             $expectedPct = ($gradeNumber !== null && $gradeNumber >= 1 && $gradeNumber <= 9)
-                ? 0.10
-                : (($gradeNumber !== null && $gradeNumber >= 10 && $gradeNumber <= 20) ? 0.15 : null);
+                ? $pct1to9
+                : (($gradeNumber !== null && $gradeNumber >= 10 && $gradeNumber <= 20) ? $pct10to20 : null);
 
             if ($novCurrentSB > 0.0) {
                 $sbRate = $novCurrentSB;
                 if ($expectedPct !== null && $novCurrentBasic > 0.0) {
                     $statutory = round($novCurrentBasic * $expectedPct, 2);
                     if (abs($novCurrentSB - $statutory) > 0.01) {
-                        $warnings[] = sprintf(
-                            'Special Benefit mismatch for user %d: Nov current %.2f vs statutory %.2f (%.0f%% of %.2f).',
-                            $uid,
-                            $novCurrentSB,
-                            $statutory,
-                            $expectedPct * 100,
-                            $novCurrentBasic
+                        $pctDisplay = (int) round($expectedPct * 100);
+                        $warnings[] = self::makeWarning(
+                            'SPECIAL_BENEFIT_MISMATCH',
+                            sprintf(
+                                'Special Benefit mismatch for user %d: %s current %.2f vs statutory %.2f (%d%% of %.2f).',
+                                $uid,
+                                $srcPeriod,
+                                $novCurrentSB,
+                                $statutory,
+                                $pctDisplay,
+                                $novCurrentBasic
+                            ),
+                            sprintf(
+                                'বিশেষ সুবিধার অমিল: %s-এর বর্তমান %.2f বনাম বিধি অনুযায়ী %.2f (মূল বেতন %.2f-এর %d%%)।',
+                                $srcPeriod,
+                                $novCurrentSB,
+                                $statutory,
+                                $novCurrentBasic,
+                                $pctDisplay
+                            ),
+                            'warning'
                         );
                     }
                 }
             } elseif ($isStudyLeaveWithPay && $expectedPct !== null && $novCurrentBasic > 0.0) {
                 $sbRate = round($novCurrentBasic * $expectedPct, 2);
-                $warnings[] = sprintf(
-                    'Missing Nov 2026 Special Benefit for study_leave_with_pay; computed statutory %.0f%% (%.2f).',
-                    $expectedPct * 100,
-                    $sbRate
+                $pctDisplay = (int) round($expectedPct * 100);
+                $warnings[] = self::makeWarning(
+                    'MISSING_SB_STATUTORY_FALLBACK',
+                    sprintf(
+                        'Missing %s Special Benefit for study_leave_with_pay; computed statutory %d%% (%.2f).',
+                        $srcPeriod,
+                        $pctDisplay,
+                        $sbRate
+                    ),
+                    sprintf(
+                        'শিক্ষা ছুটির (সবেতন) জন্য %s বিশেষ সুবিধা অনুপস্থিত; বিধি অনুযায়ী %d%% (%.2f) ধরা হয়েছে।',
+                        $srcPeriod,
+                        $pctDisplay,
+                        $sbRate
+                    ),
+                    'warning'
                 );
             }
         }
 
+        $specialBenefitSlices = [
+            [
+                'label' => "Jul {$fyStartYear}–Jun {$fyEndYear}",
+                'months' => $sbMonths,
+                'rate' => $sbRate,
+            ],
+        ];
         $specialBenefitTotal = round($sbMonths * $sbRate, 2);
 
-        // 5) June 2026 Basic (for Festival Bonus & Bangla New Year Allowance)
+        // 5) Bonus Base Basic (default June 2026)
         $june2026Basic = 0.0;
         if ($juneBill !== null) {
             $juneCurrent = $this->extractCurrentAllowanceAmounts(
@@ -465,36 +654,81 @@ final class BudgetCalculationService
         if ($june2026Basic <= 0.0) {
             if ($approvedOldBasic !== null && $approvedOldBasic > 0.0) {
                 $june2026Basic = round($approvedOldBasic, 2);
-                $warnings[] = 'Missing 2026-06 salary_generates regular basic; fell back to approved salary_fixations.old_basic.';
+                $warnings[] = self::makeWarning(
+                    'MISSING_JUNE_BILL_FALLBACK',
+                    sprintf('Missing %s salary bill regular basic; fell back to approved salary_fixations.old_basic.', $bonusPeriod),
+                    sprintf('%s মাসের নিয়মিত মূল বেতন পাওয়া যায়নি; অনুমোদিত ফিক্সেশনের old_basic ব্যবহার করা হয়েছে।', $bonusPeriod),
+                    'warning'
+                );
             } else {
-                $warnings[] = 'Missing both 2026-06 salary_generates regular basic and approved salary_fixations.old_basic.';
+                $warnings[] = self::makeWarning(
+                    'MISSING_JUNE_AND_OLD_BASIC',
+                    sprintf('Missing both %s regular basic and approved salary_fixations.old_basic; bonuses defaulted to 0.', $bonusPeriod),
+                    sprintf('%s মাসের মূল বেতন এবং অনুমোদিত old_basic উভয়ই অনুপস্থিত; বোনাস ০ ধরা হয়েছে।', $bonusPeriod),
+                    'error'
+                );
             }
         }
 
-        // 6) House Rent & Regular Annualized Allowances (12 × pure current Nov 2026 rate)
-        $allowances = [
-            'charge_allowance' => round(((float) ($novCurrent['charge_allowance'] ?? 0.0)) * 12, 2),
-            'conveyance_allowance' => round(((float) ($novCurrent['conveyance_allowance'] ?? 0.0)) * 12, 2),
-            'education_allowance' => round(((float) ($novCurrent['education_allowance'] ?? 0.0)) * 12, 2),
-            'hill_allowance' => round(((float) ($novCurrent['hill_allowance'] ?? 0.0)) * 12, 2),
-            'house_rent_allowance' => round(((float) ($novCurrent['house_rent_allowance'] ?? 0.0)) * 12, 2),
-            'medical_allowance' => round(((float) ($novCurrent['medical_allowance'] ?? 0.0)) * 12, 2),
-            'mobile_allowance' => round(((float) ($novCurrent['mobile_allowance'] ?? 0.0)) * 12, 2),
-            'telephone_allowance' => round(((float) ($novCurrent['telephone_allowance'] ?? 0.0)) * 12, 2),
-            'tiffin_allowance' => round(((float) ($novCurrent['tiffin_allowance'] ?? 0.0)) * 12, 2),
-            'washing_allowance' => round(((float) ($novCurrent['washing_allowance'] ?? 0.0)) * 12, 2),
-            'intern_allowance' => round(((float) ($novCurrent['intern_allowance'] ?? 0.0)) * 12, 2),
-            'festival_bonus' => round($june2026Basic * 2, 2),
-            'recreation_allowance' => $this->computeRecreationAllowance(
-                $emp->joining_date ?? null,
-                $fyStart,
-                $fyEnd,
-                $slice1Rate,
-                $slice2Months,
-                $slice2Rate
-            ),
-            'bangla_new_year_allowance' => round($june2026Basic * 0.20, 2),
-            'others_allowance' => round(((float) ($novCurrent['others_allowance'] ?? 0.0)) * 12, 2),
+        // 6) Pre-populate ALL 15 allowances with transparent structured breakdown
+        $festivalCount = (float) $policy['festival_bonus_count'];
+        $boishakhiPercent = (float) $policy['boishakhi_percent'];
+        $recreationCycleYears = (int) $policy['recreation_cycle_years'];
+
+        $recreationDetails = $this->computeRecreationDetails(
+            $emp->joining_date ?? null,
+            $fyStart,
+            $fyEnd,
+            $slice1Rate,
+            (int) round($slice2Months),
+            $slice2Rate,
+            $recreationCycleYears
+        );
+
+        $allowanceBreakdowns = [];
+        $allowances = [];
+
+        foreach (self::MONTHLY_ALLOWANCE_COLUMNS as $col) {
+            $monthlyRate = round((float) ($novCurrent[$col] ?? 0.0), 2);
+            $annual = round($monthlyRate * 12, 2);
+            $allowances[$col] = $annual;
+            $allowanceBreakdowns[$col] = [
+                'kind' => 'monthly',
+                'slices' => [
+                    [
+                        'label' => 'Jul–Jun',
+                        'months' => 12.0,
+                        'rate' => $monthlyRate,
+                    ],
+                ],
+                'source' => $sourceLabel,
+            ];
+        }
+
+        $festivalAmount = round($june2026Basic * $festivalCount, 2);
+        $allowances['festival_bonus'] = $festivalAmount;
+        $allowanceBreakdowns['festival_bonus'] = [
+            'kind' => 'multiplier',
+            'count' => $festivalCount,
+            'base' => $june2026Basic,
+            'source' => sprintf('June %d Basic × %s', $policy['bonus_base_year'], rtrim(rtrim(number_format($festivalCount, 2, '.', ''), '0'), '.')),
+        ];
+
+        $boishakhiAmount = round($june2026Basic * ($boishakhiPercent / 100.0), 2);
+        $allowances['bangla_new_year_allowance'] = $boishakhiAmount;
+        $allowanceBreakdowns['bangla_new_year_allowance'] = [
+            'kind' => 'percentage',
+            'percent' => $boishakhiPercent,
+            'base' => $june2026Basic,
+            'source' => sprintf('June %d Basic × %s%%', $policy['bonus_base_year'], rtrim(rtrim(number_format($boishakhiPercent, 2, '.', ''), '0'), '.')),
+        ];
+
+        $allowances['recreation_allowance'] = $recreationDetails['amount'];
+        $allowanceBreakdowns['recreation_allowance'] = [
+            'kind' => 'recreation',
+            'count' => $recreationDetails['count'],
+            'base' => $recreationDetails['base'],
+            'source' => sprintf('%d-yr anniversary', $recreationCycleYears),
         ];
 
         $totalAllowances = round(array_sum($allowances), 2);
@@ -505,16 +739,19 @@ final class BudgetCalculationService
             'appointment_type' => $emp->job_status ?: null,
             'promotion_count' => 0,
             'upgradation_count' => 0,
-            'basic_slice_1_months' => $slice1Months,
+            'basic_slice_1_months' => (int) round($slice1Months),
             'basic_slice_1_rate' => $slice1Rate,
-            'basic_slice_2_months' => $slice2Months,
+            'basic_slice_2_months' => (int) round($slice2Months),
             'basic_slice_2_rate' => $slice2Rate,
-            'basic_slice_3_months' => $slice3Months,
+            'basic_slice_3_months' => (int) round($slice3Months),
             'basic_slice_3_rate' => $slice3Rate,
             'annual_basic_total' => $annualBasicTotal,
-            'special_benefit_months' => $sbMonths,
+            'basic_slices_json' => $basicSlices,
+            'special_benefit_months' => (int) round($sbMonths),
             'special_benefit_rate' => $sbRate,
             'special_benefit_total' => $specialBenefitTotal,
+            'special_benefit_slices_json' => $specialBenefitSlices,
+            'allowance_overrides_json' => $allowanceBreakdowns,
             'total_allowances' => $totalAllowances,
             'grand_total' => $grandTotal,
             'june_2026_basic' => $june2026Basic,
@@ -524,10 +761,54 @@ final class BudgetCalculationService
     }
 
     /**
-     * Recreation Allowance (শ্রান্তি বিনোদন ভাতা):
-     * Eligible if any 3-year cycle anniversary (joining_date + 3n years, n >= 1)
-     * falls within [fyStart, fyEnd]. Uses active Basic Pay in that anniversary month:
-     * Slice 1 rate for Jul-Dec 2026; Slice 2 rate for Jan-Jun 2027 if Slice 2 > 0, else Slice 1.
+     * Recreation Allowance (শ্রান্তি বিনোদন ভাতা) details.
+     *
+     * @return array{count: int, base: float, amount: float}
+     */
+    public function computeRecreationDetails(
+        ?string $joiningDate,
+        CarbonImmutable $fyStart,
+        CarbonImmutable $fyEnd,
+        float $slice1Rate,
+        int $slice2Months,
+        float $slice2Rate,
+        int $cycleYears = 3
+    ): array {
+        if ($joiningDate === null || trim($joiningDate) === '') {
+            return ['count' => 0, 'base' => 0.0, 'amount' => 0.0];
+        }
+
+        try {
+            $joined = CarbonImmutable::parse(substr(trim($joiningDate), 0, 10))->startOfDay();
+        } catch (\Throwable) {
+            return ['count' => 0, 'base' => 0.0, 'amount' => 0.0];
+        }
+
+        if ($joined->greaterThanOrEqualTo($fyEnd)) {
+            return ['count' => 0, 'base' => 0.0, 'amount' => 0.0];
+        }
+
+        $cycle = max(1, $cycleYears);
+        $yearsDiff = max($cycle, (int) $joined->diffInYears($fyEnd) + $cycle);
+        for ($n = 1; ($n * $cycle) <= $yearsDiff; $n++) {
+            $anniversary = $joined->addYearsNoOverflow($n * $cycle);
+            if ($anniversary->betweenIncluded($fyStart, $fyEnd)) {
+                $isSecondHalf = $anniversary->year > $fyStart->year
+                    || ($anniversary->year === $fyStart->year && $anniversary->month >= 1 && $anniversary->month < $fyStart->month);
+
+                $base = ($isSecondHalf && $slice2Months > 0 && $slice2Rate > 0.0)
+                    ? round($slice2Rate, 2)
+                    : round($slice1Rate, 2);
+
+                return ['count' => 1, 'base' => $base, 'amount' => $base];
+            }
+        }
+
+        return ['count' => 0, 'base' => 0.0, 'amount' => 0.0];
+    }
+
+    /**
+     * Backward-compatible wrapper returning the Recreation Allowance amount.
      */
     public function computeRecreationAllowance(
         ?string $joiningDate,
@@ -537,36 +818,7 @@ final class BudgetCalculationService
         int $slice2Months,
         float $slice2Rate
     ): float {
-        if ($joiningDate === null || trim($joiningDate) === '') {
-            return 0.0;
-        }
-
-        try {
-            $joined = CarbonImmutable::parse(substr(trim($joiningDate), 0, 10))->startOfDay();
-        } catch (\Throwable) {
-            return 0.0;
-        }
-
-        if ($joined->greaterThanOrEqualTo($fyEnd)) {
-            return 0.0;
-        }
-
-        $yearsDiff = max(3, (int) $joined->diffInYears($fyEnd) + 3);
-        for ($n = 1; ($n * 3) <= $yearsDiff; $n++) {
-            $anniversary = $joined->addYearsNoOverflow($n * 3);
-            if ($anniversary->betweenIncluded($fyStart, $fyEnd)) {
-                $isSecondHalf = $anniversary->year > $fyStart->year
-                    || ($anniversary->year === $fyStart->year && $anniversary->month >= 1 && $anniversary->month < $fyStart->month);
-
-                if ($isSecondHalf && $slice2Months > 0 && $slice2Rate > 0.0) {
-                    return round($slice2Rate, 2);
-                }
-
-                return round($slice1Rate, 2);
-            }
-        }
-
-        return 0.0;
+        return $this->computeRecreationDetails($joiningDate, $fyStart, $fyEnd, $slice1Rate, $slice2Months, $slice2Rate)['amount'];
     }
 
     /**
@@ -601,6 +853,13 @@ final class BudgetCalculationService
             $select[] = 'gr.grade_name';
         } else {
             $select[] = DB::raw('NULL as grade_name');
+        }
+
+        if (Schema::hasTable('department_offices')) {
+            $query->leftJoin('department_offices as dep', 'dep.id', '=', 'ei.department_office_id');
+            $select[] = 'dep.name as department_name';
+        } else {
+            $select[] = DB::raw('NULL as department_name');
         }
 
         if (Schema::hasTable('joining_dates')) {

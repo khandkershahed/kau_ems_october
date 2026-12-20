@@ -23,9 +23,11 @@ class BudgetEmployeeLine extends Model
         'basic_slice_3_months',
         'basic_slice_3_rate',
         'annual_basic_total',
+        'basic_slices_json',
         'special_benefit_months',
         'special_benefit_rate',
         'special_benefit_total',
+        'special_benefit_slices_json',
         'charge_allowance',
         'conveyance_allowance',
         'education_allowance',
@@ -49,6 +51,7 @@ class BudgetEmployeeLine extends Model
         'warnings_json',
         'is_overridden',
         'override_note',
+        'override_audit_json',
     ];
 
     protected $casts = [
@@ -64,9 +67,11 @@ class BudgetEmployeeLine extends Model
         'basic_slice_3_months' => 'integer',
         'basic_slice_3_rate' => 'float',
         'annual_basic_total' => 'float',
+        'basic_slices_json' => 'array',
         'special_benefit_months' => 'integer',
         'special_benefit_rate' => 'float',
         'special_benefit_total' => 'float',
+        'special_benefit_slices_json' => 'array',
         'charge_allowance' => 'float',
         'conveyance_allowance' => 'float',
         'education_allowance' => 'float',
@@ -89,6 +94,7 @@ class BudgetEmployeeLine extends Model
         'nov_2026_current_basic' => 'float',
         'warnings_json' => 'array',
         'is_overridden' => 'boolean',
+        'override_audit_json' => 'array',
     ];
 
     public function fiscalYear(): BelongsTo

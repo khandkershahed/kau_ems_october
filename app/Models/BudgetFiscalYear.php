@@ -15,11 +15,13 @@ class BudgetFiscalYear extends Model
         'end_date',
         'status',
         'notes',
+        'policy_config_json',
     ];
 
     protected $casts = [
         'start_date' => 'date',
         'end_date' => 'date',
+        'policy_config_json' => 'array',
     ];
 
     public function employeeLines(): HasMany

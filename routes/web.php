@@ -144,9 +144,11 @@ Route::middleware(['auth'])->prefix('dashboard')->group(function () {
     Route::post('/salary/setup/{user}/send-review', [\App\Http\Controllers\SalarySetupController::class, 'sendReview'])->name('salary-setup.send-review');
     Route::post('/salary/setup/send-bulk-review', [\App\Http\Controllers\SalarySetupController::class, 'sendBulkReview'])->name('salary-setup.send-bulk-review');
 
-    // FY 2026-27 Revised Budget Routes
+    // FY 2026-27+ Revised Budget Routes
     Route::get('/budget', [\App\Http\Controllers\BudgetController::class, 'index'])->name('budget.index');
+    Route::post('/budget/fiscal-years', [\App\Http\Controllers\BudgetController::class, 'storeFiscalYear'])->name('budget.fiscal-years.store');
     Route::post('/budget/recalculate', [\App\Http\Controllers\BudgetController::class, 'recalculate'])->name('budget.recalculate');
+    Route::post('/budget/lines/bulk-update', [\App\Http\Controllers\BudgetController::class, 'bulkUpdateLines'])->name('budget.lines.bulk-update');
     Route::patch('/budget/lines/{line}', [\App\Http\Controllers\BudgetController::class, 'updateLine'])->whereNumber('line')->name('budget.lines.update');
     Route::post('/budget/vacant-posts', [\App\Http\Controllers\BudgetController::class, 'storeVacantPost'])->name('budget.vacant-posts.store');
     Route::patch('/budget/vacant-posts/{post}', [\App\Http\Controllers\BudgetController::class, 'updateVacantPost'])->whereNumber('post')->name('budget.vacant-posts.update');

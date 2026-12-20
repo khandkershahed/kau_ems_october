@@ -25,6 +25,7 @@ final class BudgetCalculationServiceTest extends TestCase
 
         $this->buildSchema();
         (require database_path('migrations/2026_12_19_000001_create_budget_tables.php'))->up();
+        (require database_path('migrations/2026_12_20_000001_upgrade_budget_dynamic_slices_and_policy.php'))->up();
         $this->seedBaseFixtures();
 
         $this->fy = BudgetFiscalYear::create([
@@ -400,6 +401,51 @@ final class BudgetCalculationServiceTest extends TestCase
         $this->assertSame(396100.0, $line->total_allowances);
         // Col AG = 590400 + 0 + 396100 = 986500
         $this->assertSame(986500.0, $line->grand_total);
+
+        // Pre-populated dynamic breakdowns & bilingual warnings
+        $this->assertCount(3, $line->basic_slices_json);
+        $this->assertCount(1, $line->special_benefit_slices_json);
+        $this->assertCount(15, $line->allowance_overrides_json);
+        $this->assertSame('monthly', $line->allowance_overrides_json['house_rent_allowance']['kind']);
+        $this->assertSame(12.0, (float) $line->allowance_overrides_json['house_rent_allowance']['slices'][0]['months']);
+        $this->assertSame(20000.0, (float) $line->allowance_overrides_json['house_rent_allowance']['slices'][0]['rate']);
+        $this->assertSame('multiplier', $line->allowance_overrides_json['festival_bonus']['kind']);
+        $this->assertSame('percentage', $line->allowance_overrides_json['bangla_new_year_allowance']['kind']);
+        $this->assertSame('recreation', $line->allowance_overrides_json['recreation_allowance']['kind']);
+    }
+
+    public function test_custom_policy_config_and_bilingual_warnings(): void
+    {
+        $customFy = BudgetFiscalYear::create([
+            'code' => '2026-27-ALT',
+            'start_date' => '2026-07-01',
+            'end_date' => '2027-06-30',
+            'status' => 'draft',
+            'policy_config_json' => [
+                'boishakhi_percent' => 50,
+                'festival_bonus_count' => 3,
+            ],
+        ]);
+
+        $this->insertEmployee(501, '10009', 'Policy Test Teacher', true, 1, 'study_leave_with_pay', false, '2020-02-10');
+        $this->insertSalaryBill(501, 2026, '6', 'Grade 6', [
+            ['payroll_component_type_id' => 1, 'name' => 'Basic Pay', 'current_amount' => 30000, 'arrear_amount' => 0, 'calculated_amount' => 30000],
+        ]);
+        $this->insertSalaryBill(501, 2026, '11', 'Grade 6', [
+            ['payroll_component_type_id' => 1, 'name' => 'Basic Pay', 'current_amount' => 30000, 'arrear_amount' => 0, 'calculated_amount' => 30000],
+        ]);
+
+        $this->service->recalculateForFiscalYear($customFy);
+        $line = BudgetEmployeeLine::where('budget_fiscal_year_id', $customFy->id)
+            ->where('user_id', 501)->firstOrFail();
+
+        $this->assertSame(90000.0, $line->festival_bonus); // 3 × 30000
+        $this->assertSame(15000.0, $line->bangla_new_year_allowance); // 50% × 30000
+        $this->assertNotEmpty($line->warnings_json);
+        $this->assertArrayHasKey('code', $line->warnings_json[0]);
+        $this->assertArrayHasKey('en', $line->warnings_json[0]);
+        $this->assertArrayHasKey('bn', $line->warnings_json[0]);
+        $this->assertArrayHasKey('severity', $line->warnings_json[0]);
     }
 
     public function test_hold_increment_adhoc_with_sb_and_study_leave_with_pay_rules(): void
