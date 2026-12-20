@@ -220,12 +220,47 @@ final class SalaryEstimationWorkspaceController extends Controller
         return $query;
     }
 
+    private function resolveDefaultPeriod(): array
+    {
+        $defaultYear = 2026;
+        $defaultMonth = 11;
+
+        if (Schema::hasTable('salary_generates')) {
+            $latest = DB::table('salary_generates')
+                ->select('salaryGenerationYear as year', 'monthId as month')
+                ->whereNotNull('salaryGenerationYear')
+                ->whereNotNull('monthId')
+                ->whereBetween('monthId', [1, 12])
+                ->orderByDesc('salaryGenerationYear')
+                ->orderByDesc('monthId')
+                ->first();
+
+            if ($latest) {
+                $next = CarbonImmutable::create((int) $latest->year, (int) $latest->month, 1)->addMonth();
+                $defaultYear = $next->year;
+                $defaultMonth = $next->month;
+            }
+        }
+
+        if ($defaultYear < 2026 || ($defaultYear === 2026 && $defaultMonth < 11)) {
+            $defaultYear = 2026;
+            $defaultMonth = 11;
+        }
+
+        return [
+            'year' => $defaultYear,
+            'month' => $defaultMonth,
+            'label' => CarbonImmutable::create($defaultYear, $defaultMonth, 1)->format('F Y'),
+        ];
+    }
+
     public function index(Request $request, MonthlySalarySetupService $setupService)
     {
         $this->hr($request);
         $data = $this->directoryRequest($request);
-        $year = (int) ($data['year'] ?? 2026);
-        $month = (int) ($data['month'] ?? 11);
+        $defaultPeriod = $this->resolveDefaultPeriod();
+        $year = isset($data['year']) ? (int) $data['year'] : $defaultPeriod['year'];
+        $month = isset($data['month']) ? (int) $data['month'] : $defaultPeriod['month'];
         $isLocked = SalaryGenerationGuards::isMonthLocked($year, $month);
 
         $rawStatus = strtoupper((string) ($data['status'] ?? 'ALL'));
@@ -373,6 +408,7 @@ final class SalaryEstimationWorkspaceController extends Controller
         $netPayableCents = 0;
         $generatedCount = 0;
         $pendingCount = 0;
+        $eligibleUngeneratedCount = 0;
 
         $enriched = [];
         $eligiblePending = [];
@@ -395,6 +431,9 @@ final class SalaryEstimationWorkspaceController extends Controller
                 $generatedCount++;
             } else {
                 $pendingCount++;
+                if ((bool) $row->is_active && (int) $row->profile_count === 1) {
+                    $eligibleUngeneratedCount++;
+                }
             }
 
             $item = [
@@ -523,6 +562,14 @@ final class SalaryEstimationWorkspaceController extends Controller
             'per_page' => (string) $perPage,
         ];
 
+        $postedBillCount = Schema::hasTable('salary_generates')
+            ? (int) DB::table('salary_generates')
+                ->where('salaryGenerationYear', $year)
+                ->where('monthId', $month)
+                ->count()
+            : 0;
+        $isPeriodFullyGenerated = $isLocked || ($generatedCount > 0 && $eligibleUngeneratedCount === 0);
+
         return Inertia::render('Salary/Estimation/Workspace', [
             'rows' => $rows,
             'exportRows' => $enriched,
@@ -530,7 +577,10 @@ final class SalaryEstimationWorkspaceController extends Controller
             'eligiblePending' => $eligiblePending,
             'year' => $year,
             'month' => $month,
+            'defaultPeriod' => $defaultPeriod,
             'isLocked' => $isLocked,
+            'isPeriodFullyGenerated' => $isPeriodFullyGenerated,
+            'postedBillCount' => $postedBillCount,
             'filters' => $filters,
             'filterOptions' => $filterOptions,
         ]);

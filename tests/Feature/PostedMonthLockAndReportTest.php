@@ -153,6 +153,60 @@ final class PostedMonthLockAndReportTest extends TestCase
             ->assertJsonPath('certificates.0.approved_basic', '54,928.00');
     }
 
+    public function test_workspace_defaults_to_next_month_after_latest_posted_and_flags_generated_month(): void
+    {
+        // Without query params: 2026-11 is posted, so workspace must default to 2026-12
+        $defaultResp = $this->actingAs($this->admin)
+            ->get('/dashboard/salary/estimation');
+
+        $defaultResp->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Salary/Estimation/Workspace')
+                ->where('year', 2026)
+                ->where('month', 12)
+                ->where('isLocked', false)
+                ->where('isPeriodFullyGenerated', false)
+                ->where('postedBillCount', 0)
+                ->where('defaultPeriod.year', 2026)
+                ->where('defaultPeriod.month', 12)
+                ->where('defaultPeriod.label', 'December 2026')
+            );
+
+        // Explicit ?year=2026&month=11: fully generated posted month
+        $novResp = $this->actingAs($this->admin)
+            ->get('/dashboard/salary/estimation?year=2026&month=11');
+
+        $novResp->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Salary/Estimation/Workspace')
+                ->where('year', 2026)
+                ->where('month', 11)
+                ->where('isLocked', false)
+                ->where('isPeriodFullyGenerated', true)
+                ->where('postedBillCount', 1)
+                ->where('defaultPeriod.year', 2026)
+                ->where('defaultPeriod.month', 12)
+                ->where('defaultPeriod.label', 'December 2026')
+            );
+
+        // Explicit ?year=2026&month=10: historical locked month
+        $octResp = $this->actingAs($this->admin)
+            ->get('/dashboard/salary/estimation?year=2026&month=10');
+
+        $octResp->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Salary/Estimation/Workspace')
+                ->where('year', 2026)
+                ->where('month', 10)
+                ->where('isLocked', true)
+                ->where('isPeriodFullyGenerated', true)
+                ->where('postedBillCount', 1)
+                ->where('defaultPeriod.year', 2026)
+                ->where('defaultPeriod.month', 12)
+                ->where('defaultPeriod.label', 'December 2026')
+            );
+    }
+
     private function buildSchema(): void
     {
         Schema::create('roles', function (Blueprint $t) {

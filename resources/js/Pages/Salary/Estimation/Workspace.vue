@@ -19,7 +19,13 @@ const props = defineProps({
     eligiblePending: { type: Array, default: () => [] },
     year: { type: Number, default: 2026 },
     month: { type: Number, default: 11 },
+    defaultPeriod: {
+        type: Object,
+        default: () => ({ year: 2026, month: 11, label: 'November 2026' }),
+    },
     isLocked: { type: Boolean, default: false },
+    isPeriodFullyGenerated: { type: Boolean, default: false },
+    postedBillCount: { type: Number, default: 0 },
     filters: { type: Object, default: () => ({}) },
     filterOptions: {
         type: Object,
@@ -107,9 +113,17 @@ const periodLabel = computed(() => {
 const selectedIds = ref([]);
 const canSelectRow = (row) =>
     !props.isLocked &&
+    !props.isPeriodFullyGenerated &&
     !row.is_generated &&
     row.is_active !== false &&
     Number(row.profile_count) === 1;
+
+const goToDefaultPeriod = () => {
+    if (!props.defaultPeriod?.year || !props.defaultPeriod?.month) return;
+    selectedYear.value = Number(props.defaultPeriod.year);
+    selectedMonth.value = Number(props.defaultPeriod.month);
+    reloadWorkspace();
+};
 
 const selectablePageRows = computed(() => pageRows.value.filter(canSelectRow));
 const allPageSelected = computed(
@@ -292,7 +306,7 @@ const generationScopeLabel = computed(() =>
 );
 
 const openConfirmGenerate = async () => {
-    if (props.isLocked || generating.value || generationTargetCount.value === 0) return;
+    if (props.isLocked || props.isPeriodFullyGenerated || generating.value || generationTargetCount.value === 0) return;
     notice.value = '';
 
     const arrearSign = generationTargetNetArrear.value > 0 ? '+' : '';
@@ -341,7 +355,7 @@ const openConfirmGenerate = async () => {
 };
 
 const executeBulkGenerate = async () => {
-    if (props.isLocked || generating.value || generationTargetCount.value === 0) return;
+    if (props.isLocked || props.isPeriodFullyGenerated || generating.value || generationTargetCount.value === 0) return;
     generating.value = true;
     notice.value = '';
 
@@ -432,7 +446,7 @@ const executeBulkGenerate = async () => {
         generating.value = false;
         selectedIds.value = [];
         router.reload({
-            only: ['rows', 'exportRows', 'summary', 'eligiblePending'],
+            only: ['rows', 'exportRows', 'summary', 'eligiblePending', 'defaultPeriod', 'isPeriodFullyGenerated', 'postedBillCount'],
             preserveScroll: true,
         });
     }
@@ -653,6 +667,12 @@ const openNoteSummaryModal = async () => {
                         >
                             Historical Month Locked
                         </span>
+                        <span
+                            v-else-if="isPeriodFullyGenerated"
+                            class="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800"
+                        >
+                            Generated &amp; Locked
+                        </span>
                     </div>
                     <h1 class="text-xl font-bold text-slate-900 sm:text-2xl">
                         Salary Estimations &amp; Monthly Payroll
@@ -689,17 +709,25 @@ const openNoteSummaryModal = async () => {
                 </div>
             </header>
 
-            <!-- Locked Historical Month Banner -->
+            <!-- Locked Historical / Generated Month Banner -->
             <div
-                v-if="isLocked"
-                class="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
+                v-if="isLocked || isPeriodFullyGenerated"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm font-medium text-rose-800"
             >
-                <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                </svg>
-                <span>
-                    <strong>Historical Month Locked:</strong> {{ periodLabel }} is finalized (locked through October 2026). Bulk salary generation and component edits are disabled; read-only viewing and Horizontal Bill exports remain available.
+                <span v-if="isLocked">
+                    🔒 {{ periodLabel }} is a locked historical payroll month. All values are strictly read-only.
                 </span>
+                <span v-else>
+                    🔒 {{ periodLabel }} salary bills ({{ postedBillCount }}) are already generated and locked. Values below are immutable posted snapshots — edits and recurring defaults are disabled for this period.
+                </span>
+                <button
+                    v-if="defaultPeriod?.year && defaultPeriod?.month"
+                    type="button"
+                    @click="goToDefaultPeriod"
+                    class="shrink-0 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 transition hover:bg-rose-100"
+                >
+                    Go to {{ defaultPeriod.label }} →
+                </button>
             </div>
 
             <!-- 4 Compact Top Summary Cards -->
@@ -907,8 +935,9 @@ const openNoteSummaryModal = async () => {
 
                         <div class="flex flex-wrap items-center gap-2">
                             <button
+                                v-if="!isLocked && !isPeriodFullyGenerated"
                                 type="button"
-                                :disabled="isLocked || generating || generationTargetCount === 0"
+                                :disabled="generating || generationTargetCount === 0"
                                 @click="openConfirmGenerate"
                                 class="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
                             >
