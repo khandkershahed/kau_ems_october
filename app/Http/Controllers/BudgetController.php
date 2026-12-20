@@ -827,8 +827,12 @@ final class BudgetController extends Controller
             $query->leftJoin('payroll_groups as pg', 'pg.id', '=', 'ei.payroll_group_id')
                 ->leftJoin('grades as gr', 'gr.id', '=', 'pg.grade_id');
             $select[] = 'gr.grade_name';
+            $select[] = 'gr.min as grade_min';
+            $select[] = 'gr.max as grade_max';
         } else {
             $select[] = DB::raw('NULL as grade_name');
+            $select[] = DB::raw('NULL as grade_min');
+            $select[] = DB::raw('NULL as grade_max');
         }
 
         if (Schema::hasTable('payroll_groups') && Schema::hasTable('payroll_group_types')) {
@@ -928,6 +932,12 @@ final class BudgetController extends Controller
 
             $overrideAudit = json_decode((string) ($r->override_audit_json ?? 'null'), true);
 
+            $gradeMin = isset($r->grade_min) ? (float) $r->grade_min : 0.0;
+            $gradeMax = isset($r->grade_max) ? (float) $r->grade_max : 0.0;
+            $payScaleLabel = ($gradeMin > 0 || $gradeMax > 0)
+                ? sprintf('%s-%s', number_format($gradeMin, 0), number_format($gradeMax, 0))
+                : null;
+
             $row = [
                 'id' => (int) $r->id,
                 'budget_fiscal_year_id' => (int) $r->budget_fiscal_year_id,
@@ -943,6 +953,7 @@ final class BudgetController extends Controller
                 'designation_name' => $r->designation_name,
                 'grade_name' => $r->grade_name,
                 'grade_number' => $gradeNumber,
+                'pay_scale_label' => $payScaleLabel,
                 'raw_categories' => implode(', ', array_unique($rawCats)),
                 'category_bucket' => $bucketCategory,
                 'sub_category_bucket' => $bucketSubCategory,

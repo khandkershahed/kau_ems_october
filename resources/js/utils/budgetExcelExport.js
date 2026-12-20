@@ -1,31 +1,112 @@
-import { unicodeToBijoy } from './salaryNoteSummaryExport';
-
-const CATEGORY_ORDER = [
-    { category: 'Teacher', labelBn: 'শিক্ষক', subCategories: ['Professor', 'Associate Professor', 'Assistant Professor', 'Lecturer'] },
-    { category: 'Officer', labelBn: 'কর্মকর্তা', subCategories: ['Grade 1-9', 'Grade 10'] },
-    { category: 'Class 3', labelBn: '৩য় শ্রেণি (গ্রেড ১১-১৬)', subCategories: ['Grade 11-16'] },
-    { category: 'Class 4', labelBn: '৪র্থ শ্রেণি (গ্রেড ১৭-২০)', subCategories: ['Grade 17-20'] },
-];
+import { toBanglaDigits, unicodeToBijoy } from './salaryNoteSummaryExport';
 
 const ALLOWANCE_FIELDS = [
-    { key: 'charge_allowance', col: 'Q', labelEn: 'Charge', labelBn: 'দায়িত্ব ভাতা' },
-    { key: 'conveyance_allowance', col: 'R', labelEn: 'Conveyance', labelBn: 'যাতায়াত ভাতা' },
-    { key: 'education_allowance', col: 'S', labelEn: 'Education', labelBn: 'শিক্ষা সহায়ক ভাতা' },
-    { key: 'hill_allowance', col: 'T', labelEn: 'Hill', labelBn: 'পাহাড়ি ভাতা' },
-    { key: 'house_rent_allowance', col: 'U', labelEn: 'House Rent', labelBn: 'বাড়ি ভাড়া ভাতা' },
-    { key: 'medical_allowance', col: 'V', labelEn: 'Medical', labelBn: 'চিকিৎসা ভাতা' },
-    { key: 'mobile_allowance', col: 'W', labelEn: 'Mobile', labelBn: 'মোবাইল ভাতা' },
-    { key: 'telephone_allowance', col: 'X', labelEn: 'Telephone', labelBn: 'টেলিফোন ভাতা' },
-    { key: 'tiffin_allowance', col: 'Y', labelEn: 'Tiffin', labelBn: 'টিফিন ভাতা' },
-    { key: 'washing_allowance', col: 'Z', labelEn: 'Washing', labelBn: 'ধোলাই ভাতা' },
-    { key: 'intern_allowance', col: 'AA', labelEn: 'Intern', labelBn: 'ইন্টার্ন ভাতা' },
-    { key: 'festival_bonus', col: 'AB', labelEn: 'Festival Bonus', labelBn: 'উৎসব ভাতা' },
-    { key: 'recreation_allowance', col: 'AC', labelEn: 'Recreation', labelBn: 'শ্রান্তি বিনোদন ভাতা' },
-    { key: 'bangla_new_year_allowance', col: 'AD', labelEn: 'Bangla New Year', labelBn: 'বাংলা নববর্ষ ভাতা' },
-    { key: 'others_allowance', col: 'AE', labelEn: 'Others', labelBn: 'অন্যান্য ভাতা' },
+    { key: 'charge_allowance', detailCol: 'Q', topCol: 'F', labelEn: 'Charge', labelBn: 'দায়িত্ব ভাতা' },
+    { key: 'conveyance_allowance', detailCol: 'R', topCol: 'G', labelEn: 'Conveyance', labelBn: 'যাতায়াত ভাতা' },
+    { key: 'education_allowance', detailCol: 'S', topCol: 'H', labelEn: 'Education', labelBn: 'শিক্ষা সহায়ক ভাতা' },
+    { key: 'hill_allowance', detailCol: 'T', topCol: 'I', labelEn: 'Hill', labelBn: 'পাহাড়ি ভাতা' },
+    { key: 'house_rent_allowance', detailCol: 'U', topCol: 'J', labelEn: 'House Rent', labelBn: 'বাড়ি ভাড়া ভাতা' },
+    { key: 'medical_allowance', detailCol: 'V', topCol: 'K', labelEn: 'Medical', labelBn: 'চিকিৎসা ভাতা' },
+    { key: 'mobile_allowance', detailCol: 'W', topCol: 'L', labelEn: 'Mobile', labelBn: 'মোবাইল ভাতা' },
+    { key: 'telephone_allowance', detailCol: 'X', topCol: 'M', labelEn: 'Telephone Cash', labelBn: 'টেলিফোন নগদায়ন ভাতা' },
+    { key: 'tiffin_allowance', detailCol: 'Y', topCol: 'N', labelEn: 'Tiffin', labelBn: 'টিফিন ভাতা' },
+    { key: 'washing_allowance', detailCol: 'Z', topCol: 'O', labelEn: 'Washing', labelBn: 'ধোলাই ভাতা' },
+    { key: 'intern_allowance', detailCol: 'AA', topCol: 'P', labelEn: 'Intern', labelBn: 'ইন্টার্ন ভাতা' },
+    { key: 'festival_bonus', detailCol: 'AB', topCol: 'Q', labelEn: 'Festival Bonus', labelBn: 'উৎসব ভাতা' },
+    { key: 'recreation_allowance', detailCol: 'AC', topCol: 'R', labelEn: 'Recreation', labelBn: 'শ্রান্তি বিনোদন ভাতা' },
+    { key: 'bangla_new_year_allowance', detailCol: 'AD', topCol: 'S', labelEn: 'Bangla New Year', labelBn: 'বাংলা নববর্ষ ভাতা' },
+    { key: 'others_allowance', detailCol: 'AE', topCol: 'T', labelEn: 'Others', labelBn: 'অন্যান্য ভাতা' },
+];
+
+const DETAIL_SUM_COLS = [
+    { key: 'annual_basic_total', detailCol: 'O', topCol: 'D' },
+    { key: 'special_benefit_total', detailCol: 'P', topCol: 'E' },
+    ...ALLOWANCE_FIELDS.map((f) => ({ key: f.key, detailCol: f.detailCol, topCol: f.topCol })),
+    { key: 'total_allowances', detailCol: 'AF', topCol: 'U' },
+    { key: 'grand_total', detailCol: 'AG', topCol: 'V' },
+];
+
+const SUB_CATEGORY_LABELS_BN = {
+    Professor: 'অধ্যাপক',
+    'Associate Professor': 'সহযোগী অধ্যাপক',
+    'Assistant Professor': 'সহকারী অধ্যাপক',
+    Lecturer: 'প্রভাষক',
+    'Grade 1-9': '৯ম গ্রেড থেকে তদূর্ধ্ব',
+    'Grade 10': '১০ম গ্রেড থেকে তদূর্ধ্ব',
+    'Grade 11-16': '১৬তম গ্রেড থেকে তদূর্ধ্ব',
+    'Grade 17-20': '২০তম গ্রেড থেকে তদূর্ধ্ব',
+};
+
+const CATEGORY_ORDER = [
+    {
+        category: 'Teacher',
+        labelBn: 'শিক্ষক',
+        subCategories: ['Professor', 'Associate Professor', 'Assistant Professor', 'Lecturer'],
+    },
+    {
+        category: 'Officer',
+        labelBn: 'কর্মকর্তা',
+        subCategories: ['Grade 1-9', 'Grade 10'],
+    },
+    {
+        category: 'Class 3',
+        labelBn: 'কর্মচারী (৩য় শ্রেণি)',
+        subCategories: ['Grade 11-16'],
+    },
+    {
+        category: 'Class 4',
+        labelBn: 'কর্মচারী (৪র্থ শ্রেণি)',
+        subCategories: ['Grade 17-20'],
+    },
+];
+
+// Top Table 3 (ছক-০৩) groups Class 3 & Class 4 together under "3 | কর্মচারী"
+const TOP_TABLE_GROUPS = [
+    {
+        slBn: '১',
+        slEn: '1',
+        labelBn: 'শিক্ষক',
+        labelEn: 'Teachers',
+        totalLabelBn: 'মোট শিক্ষক =',
+        totalLabelEn: 'Total Teachers =',
+        items: [
+            { markBn: '(ক)', markEn: '(a)', category: 'Teacher', subCategory: 'Professor', labelBn: 'অধ্যাপক', labelEn: 'Professor' },
+            { markBn: '(খ)', markEn: '(b)', category: 'Teacher', subCategory: 'Associate Professor', labelBn: 'সহযোগী অধ্যাপক', labelEn: 'Associate Professor' },
+            { markBn: '(গ)', markEn: '(c)', category: 'Teacher', subCategory: 'Assistant Professor', labelBn: 'সহকারী অধ্যাপক', labelEn: 'Assistant Professor' },
+            { markBn: '(ঘ)', markEn: '(d)', category: 'Teacher', subCategory: 'Lecturer', labelBn: 'প্রভাষক', labelEn: 'Lecturer' },
+        ],
+    },
+    {
+        slBn: '২',
+        slEn: '2',
+        labelBn: 'কর্মকর্তা',
+        labelEn: 'Officers',
+        totalLabelBn: 'মোট কর্মকর্তা =',
+        totalLabelEn: 'Total Officers =',
+        items: [
+            { markBn: '(ক)', markEn: '(a)', category: 'Officer', subCategory: 'Grade 1-9', labelBn: '৯ম গ্রেড থেকে তদূর্ধ্ব', labelEn: 'Grade 9 & Above' },
+            { markBn: '(খ)', markEn: '(b)', category: 'Officer', subCategory: 'Grade 10', labelBn: '১০ম গ্রেড থেকে তদূর্ধ্ব', labelEn: 'Grade 10 & Above' },
+        ],
+    },
+    {
+        slBn: '৩',
+        slEn: '3',
+        labelBn: 'কর্মচারী',
+        labelEn: 'Staff',
+        totalLabelBn: 'মোট কর্মচারী =',
+        totalLabelEn: 'Total Staff =',
+        items: [
+            { markBn: '(ক)', markEn: '(a)', category: 'Class 3', subCategory: 'Grade 11-16', labelBn: '১৬তম গ্রেড থেকে তদূর্ধ্ব', labelEn: 'Grade 11-16' },
+            { markBn: '(খ)', markEn: '(b)', category: 'Class 4', subCategory: 'Grade 17-20', labelBn: '২০তম গ্রেড থেকে তদূর্ধ্ব', labelEn: 'Grade 17-20' },
+        ],
+    },
 ];
 
 const BANGLA_REGEX = /[\u0980-\u09FF]/;
+const ASCII_LETTER_REGEX = /[A-Za-z]/;
+const ASCII_FONT = 'Calibri';
+const UNICODE_BN_FONT = 'Kalpurush';
+const BIJOY_FONT = 'SutonnyMJ';
 const MONEY_FMT = '#,##0.00';
 const THIN_SIDE = { style: 'thin', color: { argb: 'FF000000' } };
 const THIN_BORDER = { top: THIN_SIDE, left: THIN_SIDE, bottom: THIN_SIDE, right: THIN_SIDE };
@@ -35,14 +116,106 @@ function num(v) {
     return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }
 
-function formatText(text, isBijoy) {
-    const raw = String(text ?? '');
-    if (!isBijoy || !raw) return raw;
-    if (!BANGLA_REGEX.test(raw)) return raw;
-    return unicodeToBijoy(raw);
+function isPureBangla(text) {
+    const s = String(text ?? '');
+    return BANGLA_REGEX.test(s) && !ASCII_LETTER_REGEX.test(s);
 }
 
-function applyRowStyle(row, { fontName, fontSize = 9, bold = false, fillColor = null, fontColor = 'FF0F172A', align = null, border = true }) {
+/**
+ * Format text and select the exact font so SutonnyMJ is NEVER applied to cells
+ * containing ASCII English letters or numbers.
+ */
+function resolveTextAndFont(raw, isBijoy) {
+    const str = String(raw ?? '');
+    if (!str) {
+        return { value: '', fontName: ASCII_FONT };
+    }
+    if (isBijoy) {
+        if (isPureBangla(str)) {
+            return { value: unicodeToBijoy(str), fontName: BIJOY_FONT };
+        }
+        return { value: str, fontName: ASCII_FONT };
+    }
+    return { value: str, fontName: BANGLA_REGEX.test(str) ? UNICODE_BN_FONT : ASCII_FONT };
+}
+
+function setStyledText(cell, raw, isBijoy, { size = 9, bold = false, italic = false, color = 'FF0F172A', align = null, fill = null, border = false } = {}) {
+    const { value, fontName } = resolveTextAndFont(raw, isBijoy);
+    cell.value = value;
+    cell.font = { name: fontName, size, bold, italic, color: { argb: color } };
+    if (align) cell.alignment = align;
+    if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+    if (border) cell.border = THIN_BORDER;
+}
+
+function translateGender(raw, isBijoy) {
+    const s = String(raw ?? '').trim();
+    if (!s) return '';
+    const lower = s.toLowerCase();
+    if (lower === 'male' || lower === 'm') return isBijoy ? 'পুরুষ' : 'পুরুষ';
+    if (lower === 'female' || lower === 'f') return isBijoy ? 'মহিলা' : 'মহিলা';
+    return s;
+}
+
+function translateSubCategory(sub, isBijoy) {
+    return isBijoy ? (SUB_CATEGORY_LABELS_BN[sub] || sub) : sub;
+}
+
+function translateCategory(cat, isBijoy) {
+    if (!isBijoy) return cat;
+    if (cat === 'Teacher') return 'শিক্ষক';
+    if (cat === 'Officer') return 'কর্মকর্তা';
+    if (cat === 'Class 3') return 'কর্মচারী (৩য় শ্রেণি)';
+    if (cat === 'Class 4') return 'কর্মচারী (৪র্থ শ্রেণি)';
+    return cat;
+}
+
+function formatFyBn(fyCode) {
+    return toBanglaDigits(String(fyCode || '2026-27'));
+}
+
+function formatBaseDateBn(fiscalYear) {
+    const start = String(fiscalYear?.start_date || '2026-07-01');
+    const year = start.slice(0, 4);
+    const shortYear = year.slice(-2);
+    return {
+        fullBn: `০১ জুলাই, ${toBanglaDigits(year)}`,
+        shortBn: `০১ জুলাই '${toBanglaDigits(shortYear)}`,
+        fullEn: `01 July, ${year}`,
+        shortEn: `01 July '${shortYear}`,
+    };
+}
+
+function createZeroTotals() {
+    const obj = { count: 0 };
+    for (const colDef of DETAIL_SUM_COLS) {
+        obj[colDef.key] = 0;
+    }
+    return obj;
+}
+
+function computeLineValues(m) {
+    const basic = num(m.annual_basic_total);
+    const sb = num(m.special_benefit_total);
+    const allowances = {};
+    let allowSum = 0;
+    for (const f of ALLOWANCE_FIELDS) {
+        const val = num(m[f.key]);
+        allowances[f.key] = val;
+        allowSum += val;
+    }
+    allowSum = num(allowSum);
+    const grand = num(basic + sb + allowSum);
+    return {
+        annual_basic_total: basic,
+        special_benefit_total: sb,
+        ...allowances,
+        total_allowances: allowSum,
+        grand_total: grand,
+    };
+}
+
+function applyRowBox(row, { fontName = ASCII_FONT, fontSize = 9, bold = false, fillColor = null, fontColor = 'FF0F172A', align = null, border = true }) {
     row.eachCell({ includeEmpty: true }, (cell) => {
         cell.font = { name: fontName, size: fontSize, bold, color: { argb: fontColor } };
         if (fillColor) {
@@ -57,7 +230,7 @@ function applyRowStyle(row, { fontName, fontSize = 9, bold = false, fillColor = 
     });
 }
 
-function applyPageSetup(ws, freezeRows = 3, freezeCols = 0) {
+function applyPageSetup(ws, freezeRows = 6, freezeCols = 0) {
     ws.views = [{
         state: 'frozen',
         ySplit: freezeRows,
@@ -106,21 +279,29 @@ function triggerDownload(buffer, filename) {
 }
 
 /**
- * Generate and download a styled, print-ready multi-sheet FY Revised Budget workbook (.xlsx)
- * using lazy-loaded ExcelJS.
+ * Build the styled multi-sheet FY Revised Budget ExcelJS workbook.
+ * Exported separately so Node verification tests can inspect cells, fonts, and formulas directly.
  *
  * @param {{ fiscalYear: Object, lines: Array, vacantPosts: Array }} payload
  * @param {{ mode?: 'unicode' | 'bijoy' }} options
+ * @param {Object} [ExcelJSOverride]
  */
-export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts = [] }, { mode = 'unicode' } = {}) {
-    const ExcelJSModule = await import('exceljs');
+export async function buildBudgetWorkbook(
+    { fiscalYear, lines = [], vacantPosts = [] },
+    { mode = 'unicode' } = {},
+    ExcelJSOverride = null
+) {
+    const ExcelJSModule = ExcelJSOverride || (await import('exceljs'));
     const ExcelJS = ExcelJSModule.default || ExcelJSModule;
 
     const isBijoy = mode === 'bijoy';
-    const fontName = isBijoy ? 'SutonnyMJ' : 'Kalpurush';
+    const headerFontName = isBijoy ? BIJOY_FONT : UNICODE_BN_FONT;
     const fyCode = fiscalYear?.code || '2026-27';
-    const t = (en, bn) => (isBijoy ? unicodeToBijoy(bn) : `${en}\n${bn}`);
-    const tx = (s) => formatText(s, isBijoy);
+    const fyBn = formatFyBn(fyCode);
+    const baseDate = formatBaseDateBn(fiscalYear);
+
+    const lbl = (en, bn) => (isBijoy ? unicodeToBijoy(bn) : `${bn}\n${en}`);
+    const bnOnly = (bn) => (isBijoy ? unicodeToBijoy(bn) : bn);
 
     const wb = new ExcelJS.Workbook();
     wb.creator = 'KAU-UMS Budget Module';
@@ -130,53 +311,73 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
     const wsDetail = wb.addWorksheet('Detail Table 3.1');
     const wsVacant = wb.addWorksheet('Vacant Posts 3.2');
 
-    // -------------------------------------------------------------------------
-    // Sheet 2: Detail Table 3.1 (ছক-৩.১) — Cols A..AG (33 columns)
-    // -------------------------------------------------------------------------
-    const detailHeaders = [
-        t('SL', 'ক্রমিক'),
-        t('ID', 'আইডি'),
-        t('Name', 'নাম'),
-        t('Designation', 'পদবি'),
-        t('Department', 'বিভাগ/দপ্তর'),
-        t('Category', 'শ্রেণি'),
-        t('Grade', 'গ্রেড'),
-        t('Job Status', 'চাকরির অবস্থা'),
-        t('Present Post Joining', 'বর্তমান পদে যোগদান'),
-        t('Appt. Type', 'নিয়োগের ধরন'),
-        t('Promo.', 'পদোন্নতি'),
-        t('Upgrad.', 'আপগ্রেডেশন'),
-        t('DOB', 'জন্ম তারিখ'),
-        t('Religion', 'ধর্ম'),
-        t('Annual Basic (O)', 'বার্ষিক মূল বেতন'),
-        t('Special Benefit (P)', 'বিশেষ সুবিধা'),
-        ...ALLOWANCE_FIELDS.map((f) => t(`${f.labelEn} (${f.col})`, f.labelBn)),
-        t('Total Allowances (AF)', 'মোট ভাতা'),
-        t('Grand Total (AG)', 'সর্বমোট'),
-    ];
-
+    // =========================================================================
+    // Sheet 2: Detail Table 3.1 (ছক-৩.১) — Exact A..N + O..AG (33 columns)
+    // =========================================================================
     wsDetail.mergeCells('A1:AG1');
-    const dTitle = wsDetail.getCell('A1');
-    dTitle.value = isBijoy
-        ? `${unicodeToBijoy('খুলনা কৃষি বিশ্ববিদ্যালয় — সংশোধিত বাজেট বিস্তারিত')} FY ${fyCode} (${unicodeToBijoy('ছক-৩.১')})`
-        : `Khulna Agricultural University — Revised Budget Detail FY ${fyCode} (ছক-৩.১)`;
-    dTitle.font = { name: fontName, size: 13, bold: true, color: { argb: 'FF0F172A' } };
-    dTitle.alignment = { horizontal: 'center', vertical: 'middle' };
-    wsDetail.getRow(1).height = 26;
+    setStyledText(
+        wsDetail.getCell('A1'),
+        'বিশ্ববিদ্যালয়ের নাম : খুলনা কৃষি বিশ্ববিদ্যালয়',
+        isBijoy,
+        { size: 13, bold: true, align: { horizontal: 'center', vertical: 'middle' } }
+    );
+    wsDetail.getRow(1).height = 24;
 
-    wsDetail.mergeCells('A2:AG2');
-    const dSub = wsDetail.getCell('A2');
-    dSub.value = isBijoy
-        ? `${unicodeToBijoy('অর্থবছর:')} ${fiscalYear?.start_date || '2026-07-01'} - ${fiscalYear?.end_date || '2027-06-30'} | ${unicodeToBijoy('কেবল বর্তমান কর্মরত জনবল')}`
-        : `Fiscal Year: ${fiscalYear?.start_date || '2026-07-01'} to ${fiscalYear?.end_date || '2027-06-30'} | Existing Active Staff Only`;
-    dSub.font = { name: fontName, size: 10, italic: true, color: { argb: 'FF475569' } };
-    dSub.alignment = { horizontal: 'center', vertical: 'middle' };
+    wsDetail.mergeCells('AD2:AG2');
+    setStyledText(
+        wsDetail.getCell('AD2'),
+        'ছক-৩.১',
+        isBijoy,
+        { size: 11, bold: true, align: { horizontal: 'right', vertical: 'middle' } }
+    );
     wsDetail.getRow(2).height = 18;
 
+    wsDetail.mergeCells('A3:AG3');
+    setStyledText(
+        wsDetail.getCell('A3'),
+        isBijoy
+            ? `কর্মরত শিক্ষক, কর্মকর্তা ও কর্মচারীদের ${baseDate.fullBn} তারিখের মূল বেতনের ভিত্তিতে ${fyBn} অর্থবছরের সংশোধিত বাজেটে বেতন ও ভাতাদির পূর্ণ বিবরণী`
+            : `কর্মরত শিক্ষক, কর্মকর্তা ও কর্মচারীদের ${baseDate.fullBn} তারিখের মূল বেতনের ভিত্তিতে ${fyBn} অর্থবছরের সংশোধিত বাজেটে বেতন ও ভাতাদির পূর্ণ বিবরণী (FY ${fyCode})`,
+        isBijoy,
+        { size: 10, bold: true, align: { horizontal: 'center', vertical: 'middle' } }
+    );
+    wsDetail.getRow(3).height = 22;
+
+    wsDetail.mergeCells('AA4:AG4');
+    setStyledText(
+        wsDetail.getCell('AA4'),
+        '(একক টাকায়)',
+        isBijoy,
+        { size: 9, italic: true, color: 'FF475569', align: { horizontal: 'right', vertical: 'middle' } }
+    );
+    wsDetail.getRow(4).height = 16;
+
+    const detailHeaders = [
+        lbl('SL', 'ক্রমিক নং'),
+        lbl('Name', 'নাম'),
+        lbl('Designation', 'পদবী'),
+        lbl('Date of Birth', 'জন্ম তারিখ'),
+        lbl('Male/Female', 'পুরুষ/মহিলা'),
+        lbl('Department', 'বিভাগ'),
+        lbl('Grade', 'গ্রেড'),
+        lbl('Univ. Joining Date', 'অত্র বিশ্ববিদ্যালয়ে যোগদানের তারিখ'),
+        lbl('Current Post Joining', 'বর্তমান পদে যোগদানের তারিখ'),
+        lbl('Current Post Type', 'বর্তমান পদের ধরন'),
+        lbl('Promotions Count', 'পদোন্নতি প্রাপ্তির সংখ্যা'),
+        lbl('Upgradations Count', 'আপগ্রেডেশন প্রাপ্তির সংখ্যা'),
+        lbl('Pay Scale', 'বেতন স্কেল'),
+        lbl(`Basic on ${baseDate.shortEn}`, `${baseDate.shortBn} মূল বেতন`),
+        lbl('Annual Basic Total', 'বছরের জন্য মোট বেতন'),
+        lbl('Special Benefit', 'বিশেষ সুবিধা ভাতা'),
+        ...ALLOWANCE_FIELDS.map((f) => lbl(f.labelEn, f.labelBn)),
+        lbl('Total Allowances', 'মোট ভাতাদি'),
+        lbl('Grand Total Salary & Allowances', 'সর্বমোট বেতন ও ভাতাদি'),
+    ];
+
     const dHeaderRow = wsDetail.addRow(detailHeaders);
-    dHeaderRow.height = 38;
-    applyRowStyle(dHeaderRow, {
-        fontName,
+    dHeaderRow.height = 46;
+    applyRowBox(dHeaderRow, {
+        fontName: headerFontName,
         fontSize: 9,
         bold: true,
         fillColor: 'FF1E293B',
@@ -184,18 +385,25 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
         align: { horizontal: 'center', vertical: 'middle', wrapText: true },
     });
 
-    const sumCols = ['O', 'P', ...ALLOWANCE_FIELDS.map((f) => f.col), 'AF', 'AG'];
+    // Row 6: Column index row (1..33)
+    const dIndexRow = wsDetail.addRow(Array.from({ length: 33 }, (_, i) => i + 1));
+    dIndexRow.height = 18;
+    applyRowBox(dIndexRow, {
+        fontName: ASCII_FONT,
+        fontSize: 8,
+        bold: true,
+        fillColor: 'FFE2E8F0',
+        fontColor: 'FF334155',
+        align: { horizontal: 'center', vertical: 'middle' },
+    });
+
     const subTotalRefs = {};
     const catSubtotalRows = {};
     let sl = 1;
 
     for (const grp of CATEGORY_ORDER) {
         const subRowNumbers = [];
-        let catCount = 0;
-        let catBasic = 0;
-        let catSb = 0;
-        let catAllow = 0;
-        let catGrand = 0;
+        const catTotals = createZeroTotals();
 
         for (const sub of grp.subCategories) {
             const members = lines.filter(
@@ -203,369 +411,608 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
             );
 
             // Section header row
-            const secRow = wsDetail.addRow([
-                isBijoy ? `${unicodeToBijoy(grp.labelBn)} — ${sub}` : `${grp.category} (${grp.labelBn}) — ${sub}`,
-            ]);
-            wsDetail.mergeCells(`A${secRow.number}:AG${secRow.number}`);
+            const secLabelRaw = isBijoy
+                ? `${grp.labelBn} — ${SUB_CATEGORY_LABELS_BN[sub] || sub}`
+                : `${grp.labelBn} — ${SUB_CATEGORY_LABELS_BN[sub] || sub} (${grp.category} / ${sub})`;
+            const secRow = wsDetail.addRow(['']);
+            const secRowNum = secRow.number;
+            wsDetail.mergeCells(`A${secRowNum}:AG${secRowNum}`);
             secRow.height = 20;
-            applyRowStyle(secRow, {
-                fontName,
+            applyRowBox(secRow, {
+                fontName: headerFontName,
                 fontSize: 10,
                 bold: true,
                 fillColor: 'FFE0E7FF',
                 fontColor: 'FF1E1B4B',
                 align: { horizontal: 'left', vertical: 'middle' },
             });
+            setStyledText(wsDetail.getCell(`A${secRowNum}`), secLabelRaw, isBijoy, {
+                size: 10,
+                bold: true,
+                color: 'FF1E1B4B',
+                align: { horizontal: 'left', vertical: 'middle' },
+                fill: 'FFE0E7FF',
+                border: true,
+            });
 
-            const startDataRow = secRow.number + 1;
-            let sBasic = 0;
-            let sSb = 0;
-            let sAllow = 0;
-            let sGrand = 0;
+            const startDataRow = secRowNum + 1;
+            const subTotals = createZeroTotals();
 
             for (const m of members) {
-                const basic = num(m.annual_basic_total);
-                const sb = num(m.special_benefit_total);
-                const allowSum = ALLOWANCE_FIELDS.reduce((acc, f) => acc + num(m[f.key]), 0);
-                const grand = basic + sb + allowSum;
+                const vals = computeLineValues(m);
+                const rNum = wsDetail.rowCount + 1;
+                const displayName = m.employee_code
+                    ? `${m.employee_name || ''} (${m.employee_code})`
+                    : (m.employee_name || '');
+                const genderText = translateGender(m.gender, isBijoy);
 
                 const rowValues = [
-                    sl++,
-                    m.employee_code || '',
-                    tx(m.employee_name || ''),
-                    tx(m.designation_name || ''),
-                    tx(m.department_name || ''),
-                    isBijoy ? `${unicodeToBijoy(grp.labelBn)} - ${sub}` : `${grp.category} - ${sub}`,
-                    tx(m.grade_name || ''),
-                    tx(m.job_status || ''),
-                    m.present_post_joining_date || m.joining_date || '',
-                    tx(m.appointment_type || ''),
-                    num(m.promotion_count),
-                    num(m.upgradation_count),
-                    m.date_of_birth || '',
-                    tx(m.religion || ''),
-                    basic,
-                    sb,
-                    ...ALLOWANCE_FIELDS.map((f) => num(m[f.key])),
-                    { formula: `SUM(Q${wsDetail.rowCount + 1}:AE${wsDetail.rowCount + 1})`, result: allowSum },
-                    { formula: `O${wsDetail.rowCount + 1}+P${wsDetail.rowCount + 1}+AF${wsDetail.rowCount + 1}`, result: grand },
+                    sl++,                                                  // A: SL
+                    displayName,                                           // B: Name (Code)
+                    m.designation_name || '',                              // C: Designation
+                    m.date_of_birth || '',                                 // D: DOB
+                    genderText,                                            // E: Male/Female
+                    m.department_name || '',                               // F: Department
+                    m.grade_name || '',                                    // G: Grade
+                    m.joining_date || '',                                  // H: Univ. Joining Date
+                    m.present_post_joining_date || m.joining_date || '',   // I: Current Post Joining Date
+                    m.appointment_type || '',                              // J: Post Type
+                    num(m.promotion_count),                                // K: Promotions Count
+                    num(m.upgradation_count),                              // L: Upgradations Count
+                    m.pay_scale_label || '',                               // M: Pay Scale
+                    num(m.basic_slice_1_rate),                             // N: Basic on 01 July '26
+                    vals.annual_basic_total,                               // O: Annual Basic
+                    vals.special_benefit_total,                            // P: Special Benefit
+                    ...ALLOWANCE_FIELDS.map((f) => vals[f.key]),           // Q..AE: 15 Allowances
+                    { formula: `SUM(Q${rNum}:AE${rNum})`, result: vals.total_allowances }, // AF: Total Allowances
+                    { formula: `O${rNum}+P${rNum}+AF${rNum}`, result: vals.grand_total },  // AG: Grand Total
                 ];
 
                 const r = wsDetail.addRow(rowValues);
-                r.height = 18;
-                applyRowStyle(r, {
-                    fontName,
+                r.height = 19;
+                applyRowBox(r, {
+                    fontName: ASCII_FONT,
                     fontSize: 9,
                     align: { vertical: 'middle', wrapText: true },
                 });
+
+                // Apply safe font per text cell (B..J, M)
+                for (const colIdx of [2, 3, 4, 5, 6, 7, 8, 9, 10, 13]) {
+                    const cell = r.getCell(colIdx);
+                    const rawVal = cell.value;
+                    if (typeof rawVal === 'string' && rawVal !== '') {
+                        setStyledText(cell, rawVal, isBijoy, {
+                            size: 9,
+                            align: { vertical: 'middle', wrapText: true, horizontal: colIdx === 5 ? 'center' : 'left' },
+                            border: true,
+                        });
+                    }
+                }
+                r.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+                r.getCell(11).alignment = { horizontal: 'center', vertical: 'middle' };
+                r.getCell(12).alignment = { horizontal: 'center', vertical: 'middle' };
+                r.getCell(14).numFmt = MONEY_FMT;
+                r.getCell(14).alignment = { horizontal: 'right', vertical: 'middle' };
                 for (let c = 15; c <= 33; c++) {
+                    r.getCell(c).font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
                     r.getCell(c).numFmt = MONEY_FMT;
                     r.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
                 }
 
-                sBasic += basic;
-                sSb += sb;
-                sAllow += allowSum;
-                sGrand += grand;
+                subTotals.count += 1;
+                for (const colDef of DETAIL_SUM_COLS) {
+                    subTotals[colDef.key] = num(subTotals[colDef.key] + vals[colDef.key]);
+                }
             }
 
             const endDataRow = wsDetail.rowCount;
-            const subLabel = isBijoy
-                ? `${unicodeToBijoy('উপ-মোট:')} ${unicodeToBijoy(grp.labelBn)} — ${sub} (${members.length})`
-                : `Subtotal: ${grp.category} — ${sub} (${members.length} staff)`;
+            const subLabelRaw = isBijoy
+                ? `উপ-মোট: ${SUB_CATEGORY_LABELS_BN[sub] || sub} (${toBanglaDigits(members.length)} জন)`
+                : `উপ-মোট / Subtotal: ${sub} (${members.length} staff)`;
 
-            const subRow = wsDetail.addRow([subLabel]);
+            const subRow = wsDetail.addRow(['']);
             const sr = subRow.number;
             wsDetail.mergeCells(`A${sr}:N${sr}`);
             subRow.height = 20;
 
-            for (const col of sumCols) {
-                const cached = col === 'O' ? sBasic
-                    : col === 'P' ? sSb
-                    : col === 'AF' ? sAllow
-                    : col === 'AG' ? sGrand
-                    : members.reduce((acc, m) => {
-                        const field = ALLOWANCE_FIELDS.find((f) => f.col === col);
-                        return acc + (field ? num(m[field.key]) : 0);
-                    }, 0);
-
-                const cell = wsDetail.getCell(`${col}${sr}`);
-                if (endDataRow >= startDataRow) {
-                    cell.value = { formula: `SUM(${col}${startDataRow}:${col}${endDataRow})`, result: num(cached) };
-                } else {
-                    cell.value = 0;
-                }
-                cell.numFmt = MONEY_FMT;
-            }
-
-            applyRowStyle(subRow, {
-                fontName,
+            applyRowBox(subRow, {
+                fontName: ASCII_FONT,
                 fontSize: 9,
                 bold: true,
                 fillColor: 'FFF1F5F9',
                 fontColor: 'FF0F172A',
                 align: { horizontal: 'right', vertical: 'middle' },
             });
-            wsDetail.getCell(`A${sr}`).alignment = { horizontal: 'left', vertical: 'middle' };
+            setStyledText(wsDetail.getCell(`A${sr}`), subLabelRaw, isBijoy, {
+                size: 9,
+                bold: true,
+                fill: 'FFF1F5F9',
+                align: { horizontal: 'left', vertical: 'middle' },
+                border: true,
+            });
+
+            for (const colDef of DETAIL_SUM_COLS) {
+                const cell = wsDetail.getCell(`${colDef.detailCol}${sr}`);
+                if (endDataRow >= startDataRow) {
+                    cell.value = {
+                        formula: `SUM(${colDef.detailCol}${startDataRow}:${colDef.detailCol}${endDataRow})`,
+                        result: num(subTotals[colDef.key]),
+                    };
+                } else {
+                    cell.value = 0;
+                }
+                cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+                cell.numFmt = MONEY_FMT;
+                cell.alignment = { horizontal: 'right', vertical: 'middle' };
+            }
 
             subTotalRefs[`${grp.category}::${sub}`] = {
                 row: sr,
-                count: members.length,
-                basic: sBasic,
-                sb: sSb,
-                allowances: sAllow,
-                grand: sGrand,
+                ...subTotals,
             };
             subRowNumbers.push(sr);
-            catCount += members.length;
-            catBasic += sBasic;
-            catSb += sSb;
-            catAllow += sAllow;
-            catGrand += sGrand;
+
+            catTotals.count += subTotals.count;
+            for (const colDef of DETAIL_SUM_COLS) {
+                catTotals[colDef.key] = num(catTotals[colDef.key] + subTotals[colDef.key]);
+            }
         }
 
         // Category total row
-        const catLabel = isBijoy
-            ? `${unicodeToBijoy('মোট')} ${unicodeToBijoy(grp.labelBn)} (${catCount})`
-            : `TOTAL ${grp.category} (${grp.labelBn}) — ${catCount} staff`;
-        const catRow = wsDetail.addRow([catLabel]);
+        const catLabelRaw = isBijoy
+            ? `মোট ${grp.labelBn} (${toBanglaDigits(catTotals.count)} জন)`
+            : `মোট / TOTAL ${grp.category} (${grp.labelBn}) — ${catTotals.count} staff`;
+        const catRow = wsDetail.addRow(['']);
         const cr = catRow.number;
         wsDetail.mergeCells(`A${cr}:N${cr}`);
         catRow.height = 21;
 
-        for (const col of sumCols) {
-            const expr = subRowNumbers.map((rn) => `${col}${rn}`).join('+');
-            const cached = col === 'O' ? catBasic
-                : col === 'P' ? catSb
-                : col === 'AF' ? catAllow
-                : col === 'AG' ? catGrand
-                : 0;
-            const cell = wsDetail.getCell(`${col}${cr}`);
-            cell.value = { formula: expr || '0', result: num(cached) };
-            cell.numFmt = MONEY_FMT;
-        }
-        applyRowStyle(catRow, {
-            fontName,
+        applyRowBox(catRow, {
+            fontName: ASCII_FONT,
             fontSize: 9,
             bold: true,
             fillColor: 'FFE2E8F0',
             fontColor: 'FF0F172A',
             align: { horizontal: 'right', vertical: 'middle' },
         });
-        wsDetail.getCell(`A${cr}`).alignment = { horizontal: 'left', vertical: 'middle' };
+        setStyledText(wsDetail.getCell(`A${cr}`), catLabelRaw, isBijoy, {
+            size: 9,
+            bold: true,
+            fill: 'FFE2E8F0',
+            align: { horizontal: 'left', vertical: 'middle' },
+            border: true,
+        });
 
-        catSubtotalRows[grp.category] = { row: cr, count: catCount, basic: catBasic, sb: catSb, allowances: catAllow, grand: catGrand };
+        for (const colDef of DETAIL_SUM_COLS) {
+            const expr = subRowNumbers.map((rn) => `${colDef.detailCol}${rn}`).join('+');
+            const cell = wsDetail.getCell(`${colDef.detailCol}${cr}`);
+            cell.value = { formula: expr || '0', result: num(catTotals[colDef.key]) };
+            cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+            cell.numFmt = MONEY_FMT;
+            cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+
+        catSubtotalRows[grp.category] = { row: cr, ...catTotals };
     }
 
     // Detail Grand Total row
-    const totalStaffCount = lines.length;
-    const totalBasicAll = CATEGORY_ORDER.reduce((a, g) => a + catSubtotalRows[g.category].basic, 0);
-    const totalSbAll = CATEGORY_ORDER.reduce((a, g) => a + catSubtotalRows[g.category].sb, 0);
-    const totalAllowAll = CATEGORY_ORDER.reduce((a, g) => a + catSubtotalRows[g.category].allowances, 0);
-    const totalGrandAll = CATEGORY_ORDER.reduce((a, g) => a + catSubtotalRows[g.category].grand, 0);
+    const grandTotals = createZeroTotals();
+    for (const grp of CATEGORY_ORDER) {
+        const ct = catSubtotalRows[grp.category];
+        grandTotals.count += ct.count;
+        for (const colDef of DETAIL_SUM_COLS) {
+            grandTotals[colDef.key] = num(grandTotals[colDef.key] + ct[colDef.key]);
+        }
+    }
 
-    const dGrandLabel = isBijoy
-        ? `${unicodeToBijoy('সর্বমোট বর্তমান জনবল')} (${totalStaffCount})`
-        : `GRAND TOTAL EXISTING STAFF (${totalStaffCount})`;
-    const dGrandRow = wsDetail.addRow([dGrandLabel]);
+    const dGrandLabelRaw = isBijoy
+        ? `সর্বমোট বর্তমান জনবল (${toBanglaDigits(grandTotals.count)} জন)`
+        : `সর্বমোট / GRAND TOTAL EXISTING STAFF (${grandTotals.count})`;
+    const dGrandRow = wsDetail.addRow(['']);
     const gr = dGrandRow.number;
     wsDetail.mergeCells(`A${gr}:N${gr}`);
     dGrandRow.height = 24;
-    for (const col of sumCols) {
-        const expr = CATEGORY_ORDER.map((g) => `${col}${catSubtotalRows[g.category].row}`).join('+');
-        const cached = col === 'O' ? totalBasicAll
-            : col === 'P' ? totalSbAll
-            : col === 'AF' ? totalAllowAll
-            : col === 'AG' ? totalGrandAll
-            : 0;
-        const cell = wsDetail.getCell(`${col}${gr}`);
-        cell.value = { formula: expr, result: num(cached) };
-        cell.numFmt = MONEY_FMT;
-    }
-    applyRowStyle(dGrandRow, {
-        fontName,
+
+    applyRowBox(dGrandRow, {
+        fontName: ASCII_FONT,
         fontSize: 10,
         bold: true,
         fillColor: 'FF0F172A',
         fontColor: 'FFFFFFFF',
         align: { horizontal: 'right', vertical: 'middle' },
     });
-    wsDetail.getCell(`A${gr}`).alignment = { horizontal: 'left', vertical: 'middle' };
+    setStyledText(wsDetail.getCell(`A${gr}`), dGrandLabelRaw, isBijoy, {
+        size: 10,
+        bold: true,
+        color: 'FFFFFFFF',
+        fill: 'FF0F172A',
+        align: { horizontal: 'left', vertical: 'middle' },
+        border: true,
+    });
 
-    wsDetail.columns = detailHeaders.map((_, i) => ({
-        width: i === 0 ? 6 : i === 1 ? 11 : i === 2 ? 25 : i === 3 ? 22 : i === 4 ? 22 : i >= 14 ? 15 : 13,
-    }));
-    applyPageSetup(wsDetail, 3, 3);
+    for (const colDef of DETAIL_SUM_COLS) {
+        const expr = CATEGORY_ORDER.map((g) => `${colDef.detailCol}${catSubtotalRows[g.category].row}`).join('+');
+        const cell = wsDetail.getCell(`${colDef.detailCol}${gr}`);
+        cell.value = { formula: expr, result: num(grandTotals[colDef.key]) };
+        cell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.numFmt = MONEY_FMT;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+    }
 
-    // -------------------------------------------------------------------------
-    // Sheet 1: Top Table 3 (ছক-০৩) — Existing Active Staff ONLY
-    // -------------------------------------------------------------------------
-    wsTop.mergeCells('A1:G1');
-    const tTitle = wsTop.getCell('A1');
-    tTitle.value = isBijoy
-        ? `${unicodeToBijoy('খুলনা কৃষি বিশ্ববিদ্যালয় — বাজেট সারসংক্ষেপ')} FY ${fyCode} (${unicodeToBijoy('ছক-০৩')})`
-        : `Khulna Agricultural University — Budget Top Table FY ${fyCode} (ছক-০৩)`;
-    tTitle.font = { name: fontName, size: 13, bold: true, color: { argb: 'FF0F172A' } };
-    tTitle.alignment = { horizontal: 'center', vertical: 'middle' };
-    wsTop.getRow(1).height = 26;
+    wsDetail.columns = [
+        { width: 6 },  // A: SL
+        { width: 28 }, // B: Name (Code)
+        { width: 22 }, // C: Designation
+        { width: 12 }, // D: DOB
+        { width: 10 }, // E: Gender
+        { width: 24 }, // F: Department
+        { width: 12 }, // G: Grade
+        { width: 14 }, // H: Univ Joining
+        { width: 14 }, // I: Current Post Joining
+        { width: 15 }, // J: Post Type
+        { width: 9 },  // K: Promotions
+        { width: 9 },  // L: Upgradations
+        { width: 16 }, // M: Pay Scale
+        { width: 14 }, // N: Basic 01 July '26
+        ...Array.from({ length: 19 }, () => ({ width: 15 })), // O..AG
+    ];
+    applyPageSetup(wsDetail, 6, 3);
 
-    wsTop.mergeCells('A2:G2');
-    const tSub = wsTop.getCell('A2');
-    tSub.value = isBijoy
-        ? unicodeToBijoy('কেবল বর্তমান কর্মরত জনবল (শূন্য/প্রস্তাবিত পদ ছক-৩.২ শীটে আলাদাভাবে প্রদর্শিত)')
-        : 'Existing Active Staff Summary Only (Vacant/Proposed Posts are on Sheet 3: Vacant Posts 3.2)';
-    tSub.font = { name: fontName, size: 10, italic: true, color: { argb: 'FF475569' } };
-    tSub.alignment = { horizontal: 'center', vertical: 'middle' };
+    // =========================================================================
+    // Sheet 1: Top Table 3 (ছক-০৩) — ALL 22 columns (A..V), Existing Staff ONLY
+    // =========================================================================
+    wsTop.mergeCells('A1:V1');
+    setStyledText(
+        wsTop.getCell('A1'),
+        'বিশ্ববিদ্যালয়ের নাম : খুলনা কৃষি বিশ্ববিদ্যালয়',
+        isBijoy,
+        { size: 14, bold: true, align: { horizontal: 'center', vertical: 'middle' } }
+    );
+    wsTop.getRow(1).height = 24;
+
+    wsTop.mergeCells('S2:V2');
+    setStyledText(
+        wsTop.getCell('S2'),
+        'ছক-০৩',
+        isBijoy,
+        { size: 11, bold: true, align: { horizontal: 'right', vertical: 'middle' } }
+    );
     wsTop.getRow(2).height = 18;
 
-    const tHeaderRow = wsTop.addRow([
-        t('Category', 'শ্রেণি'),
-        t('Sub-Category', 'উপ-শ্রেণি'),
-        t('Staff Count', 'জনবল'),
-        t('Annual Basic (O)', 'বার্ষিক মূল বেতন'),
-        t('Special Benefit (P)', 'বিশেষ সুবিধা'),
-        t('Total Allowances (AF)', 'মোট ভাতা'),
-        t('Grand Total (AG)', 'সর্বমোট'),
-    ]);
-    tHeaderRow.height = 34;
-    applyRowStyle(tHeaderRow, {
-        fontName,
-        fontSize: 10,
+    wsTop.mergeCells('A3:V3');
+    setStyledText(
+        wsTop.getCell('A3'),
+        isBijoy
+            ? `শিক্ষক, কর্মকর্তা ও কর্মচারীদের ${baseDate.fullBn} তারিখের মূল বেতনের ভিত্তিতে ${fyBn} অর্থবছরের সংশোধিত বাজেটে বেতন ও ভাতাদির সংক্ষিপ্ত বিবরণী (টপ শিট)`
+            : `শিক্ষক, কর্মকর্তা ও কর্মচারীদের ${baseDate.fullBn} তারিখের মূল বেতনের ভিত্তিতে ${fyBn} অর্থবছরের সংশোধিত বাজেটে বেতন ও ভাতাদির সংক্ষিপ্ত বিবরণী (টপ শিট) — FY ${fyCode}`,
+        isBijoy,
+        { size: 10, bold: true, align: { horizontal: 'center', vertical: 'middle' } }
+    );
+    wsTop.getRow(3).height = 22;
+
+    wsTop.mergeCells('R4:V4');
+    setStyledText(
+        wsTop.getCell('R4'),
+        '(একক টাকায়)',
+        isBijoy,
+        { size: 9, italic: true, color: 'FF475569', align: { horizontal: 'right', vertical: 'middle' } }
+    );
+    wsTop.getRow(4).height = 16;
+
+    // Row 5: 22 headers matching Top Table 3 & 4
+    const topHeaders = [
+        lbl('SL', 'ক্রমিক নং'),
+        lbl('Description', 'বিবরণ'),
+        lbl('Count', 'সংখ্যা'),
+        lbl('Annual Total Basic', 'বছরের জন্য মোট বেতন'),
+        lbl('Special Benefit', 'বিশেষ সুবিধা ভাতা'),
+        ...ALLOWANCE_FIELDS.map((f) => lbl(f.labelEn, f.labelBn)),
+        lbl('Total Allowances', 'মোট ভাতা'),
+        lbl('Grand Total Salary & Allowances', 'সর্বমোট বেতন ও ভাতাদি'),
+    ];
+
+    const tHeaderRow = wsTop.addRow(topHeaders);
+    tHeaderRow.height = 46;
+    applyRowBox(tHeaderRow, {
+        fontName: headerFontName,
+        fontSize: 9,
         bold: true,
         fillColor: 'FF1E293B',
         fontColor: 'FFFFFFFF',
         align: { horizontal: 'center', vertical: 'middle', wrapText: true },
     });
 
-    const topCatTotalRows = [];
-    for (const grp of CATEGORY_ORDER) {
-        const startSub = wsTop.rowCount + 1;
-        let grpCount = 0;
-        let grpBasic = 0;
-        let grpSb = 0;
-        let grpAllow = 0;
-        let grpGrand = 0;
+    // Row 6: Column index row (1..20, 21(6 থেকে 20), 22(4+5+21))
+    const colIndexValues = [
+        ...Array.from({ length: 20 }, (_, i) => i + 1),
+        isBijoy ? unicodeToBijoy('২১(৬ থেকে ২০)') : '21(6 থেকে 20)',
+        isBijoy ? unicodeToBijoy('২২(৪+৫+২১)') : '22(4+5+21)',
+    ];
+    const tIndexRow = wsTop.addRow(colIndexValues);
+    tIndexRow.height = 20;
+    applyRowBox(tIndexRow, {
+        fontName: ASCII_FONT,
+        fontSize: 8,
+        bold: true,
+        fillColor: 'FFE2E8F0',
+        fontColor: 'FF334155',
+        align: { horizontal: 'center', vertical: 'middle' },
+    });
+    if (isBijoy) {
+        tIndexRow.getCell(21).font = { name: BIJOY_FONT, size: 8, bold: true, color: { argb: 'FF334155' } };
+        tIndexRow.getCell(22).font = { name: BIJOY_FONT, size: 8, bold: true, color: { argb: 'FF334155' } };
+    } else {
+        tIndexRow.getCell(21).font = { name: UNICODE_BN_FONT, size: 8, bold: true, color: { argb: 'FF334155' } };
+    }
 
-        for (const sub of grp.subCategories) {
-            const ref = subTotalRefs[`${grp.category}::${sub}`];
+    const topCatTotalRows = [];
+
+    for (const grp of TOP_TABLE_GROUPS) {
+        // Category header row (e.g. 1| শিক্ষক)
+        const hdrRow = wsTop.addRow(['']);
+        const hr = hdrRow.number;
+        applyRowBox(hdrRow, {
+            fontName: ASCII_FONT,
+            fontSize: 10,
+            bold: true,
+            fillColor: 'FFE0E7FF',
+            fontColor: 'FF1E1B4B',
+            align: { vertical: 'middle' },
+        });
+        setStyledText(wsTop.getCell(`A${hr}`), isBijoy ? grp.slBn : grp.slEn, isBijoy, {
+            size: 10,
+            bold: true,
+            color: 'FF1E1B4B',
+            fill: 'FFE0E7FF',
+            align: { horizontal: 'center', vertical: 'middle' },
+            border: true,
+        });
+        setStyledText(
+            wsTop.getCell(`B${hr}`),
+            isBijoy ? grp.labelBn : `${grp.labelBn} (${grp.labelEn})`,
+            isBijoy,
+            {
+                size: 10,
+                bold: true,
+                color: 'FF1E1B4B',
+                fill: 'FFE0E7FF',
+                align: { horizontal: 'left', vertical: 'middle' },
+                border: true,
+            }
+        );
+        wsTop.mergeCells(`B${hr}:V${hr}`);
+        hdrRow.height = 20;
+
+        const startSub = wsTop.rowCount + 1;
+        const grpTotals = createZeroTotals();
+
+        for (const item of grp.items) {
+            const ref = subTotalRefs[`${item.category}::${item.subCategory}`];
             const hasRef = ref && Number.isInteger(ref.row) && ref.row >= 1;
-            const nextTopRow = safeRow(wsTop.rowCount + 1);
-            const row = wsTop.addRow([
-                isBijoy ? unicodeToBijoy(grp.labelBn) : `${grp.category} (${grp.labelBn})`,
-                sub,
-                hasRef ? ref.count : 0,
-                hasRef ? { formula: `'Detail Table 3.1'!O${ref.row}`, result: num(ref.basic) } : 0,
-                hasRef ? { formula: `'Detail Table 3.1'!P${ref.row}`, result: num(ref.sb) } : 0,
-                hasRef ? { formula: `'Detail Table 3.1'!AF${ref.row}`, result: num(ref.allowances) } : 0,
-                { formula: `D${nextTopRow}+E${nextTopRow}+F${nextTopRow}`, result: hasRef ? num(ref.grand) : 0 },
-            ]);
-            row.height = 20;
-            applyRowStyle(row, { fontName, fontSize: 10, align: { vertical: 'middle' } });
-            row.getCell(3).alignment = { horizontal: 'right', vertical: 'middle' };
-            for (let c = 4; c <= 7; c++) {
-                row.getCell(c).numFmt = MONEY_FMT;
-                row.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
+
+            const dataRow = wsTop.addRow(['']);
+            const dr = dataRow.number;
+            dataRow.height = 20;
+            applyRowBox(dataRow, {
+                fontName: ASCII_FONT,
+                fontSize: 9,
+                align: { vertical: 'middle' },
+            });
+
+            setStyledText(wsTop.getCell(`A${dr}`), '', isBijoy, {
+                size: 9,
+                align: { horizontal: 'center', vertical: 'middle' },
+                border: true,
+            });
+            setStyledText(
+                wsTop.getCell(`B${dr}`),
+                isBijoy
+                    ? `${item.markBn} ${item.labelBn}`
+                    : `${item.markBn} ${item.labelBn} (${item.labelEn})`,
+                isBijoy,
+                {
+                    size: 9,
+                    align: { horizontal: 'left', vertical: 'middle' },
+                    border: true,
+                }
+            );
+
+            // Col C (3): Staff Count
+            const countCell = wsTop.getCell(`C${dr}`);
+            countCell.value = hasRef ? ref.count : 0;
+            countCell.font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
+            countCell.alignment = { horizontal: 'center', vertical: 'middle' };
+            countCell.numFmt = '#,##0';
+
+            // Cols D..V (4..22): Exact cross-sheet formulas to 'Detail Table 3.1'!O..AG{subtotalRow}
+            for (const colDef of DETAIL_SUM_COLS) {
+                const cell = wsTop.getCell(`${colDef.topCol}${dr}`);
+                if (hasRef) {
+                    cell.value = {
+                        formula: `'Detail Table 3.1'!${colDef.detailCol}${ref.row}`,
+                        result: num(ref[colDef.key]),
+                    };
+                } else {
+                    cell.value = 0;
+                }
+                cell.font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
+                cell.numFmt = MONEY_FMT;
+                cell.alignment = { horizontal: 'right', vertical: 'middle' };
             }
 
-            grpCount += ref.count;
-            grpBasic += ref.basic;
-            grpSb += ref.sb;
-            grpAllow += ref.allowances;
-            grpGrand += ref.grand;
+            if (hasRef) {
+                grpTotals.count += ref.count;
+                for (const colDef of DETAIL_SUM_COLS) {
+                    grpTotals[colDef.key] = num(grpTotals[colDef.key] + ref[colDef.key]);
+                }
+            }
         }
 
         const endSub = wsTop.rowCount;
-        const subRow = wsTop.addRow([
-            isBijoy ? `${unicodeToBijoy('উপ-মোট:')} ${unicodeToBijoy(grp.labelBn)}` : `Subtotal: ${grp.category}`,
-            isBijoy ? unicodeToBijoy(grp.labelBn) : grp.labelBn,
-            { formula: `SUM(C${startSub}:C${endSub})`, result: grpCount },
-            { formula: `SUM(D${startSub}:D${endSub})`, result: num(grpBasic) },
-            { formula: `SUM(E${startSub}:E${endSub})`, result: num(grpSb) },
-            { formula: `SUM(F${startSub}:F${endSub})`, result: num(grpAllow) },
-            { formula: `SUM(G${startSub}:G${endSub})`, result: num(grpGrand) },
-        ]);
-        subRow.height = 21;
-        applyRowStyle(subRow, {
-            fontName,
-            fontSize: 10,
+        const totRow = wsTop.addRow(['']);
+        const tr = totRow.number;
+        totRow.height = 21;
+        applyRowBox(totRow, {
+            fontName: ASCII_FONT,
+            fontSize: 9,
             bold: true,
-            fillColor: 'FFE2E8F0',
+            fillColor: 'FFF1F5F9',
+            fontColor: 'FF0F172A',
             align: { horizontal: 'right', vertical: 'middle' },
         });
-        subRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-        subRow.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
-        for (let c = 4; c <= 7; c++) subRow.getCell(c).numFmt = MONEY_FMT;
-        topCatTotalRows.push(subRow.number);
+
+        setStyledText(
+            wsTop.getCell(`B${tr}`),
+            isBijoy ? grp.totalLabelBn : `${grp.totalLabelBn} (${grp.totalLabelEn})`,
+            isBijoy,
+            {
+                size: 9,
+                bold: true,
+                fill: 'FFF1F5F9',
+                align: { horizontal: 'right', vertical: 'middle' },
+                border: true,
+            }
+        );
+
+        const cTotCell = wsTop.getCell(`C${tr}`);
+        cTotCell.value = { formula: `SUM(C${startSub}:C${endSub})`, result: grpTotals.count };
+        cTotCell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+        cTotCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        cTotCell.numFmt = '#,##0';
+
+        for (const colDef of DETAIL_SUM_COLS) {
+            const cell = wsTop.getCell(`${colDef.topCol}${tr}`);
+            cell.value = {
+                formula: `SUM(${colDef.topCol}${startSub}:${colDef.topCol}${endSub})`,
+                result: num(grpTotals[colDef.key]),
+            };
+            cell.font = { name: ASCII_FONT, size: 9, bold: true, color: { argb: 'FF0F172A' } };
+            cell.numFmt = MONEY_FMT;
+            cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        }
+
+        topCatTotalRows.push(tr);
     }
 
-    const tGrandRow = wsTop.addRow([
-        isBijoy ? unicodeToBijoy('সর্বমোট (কেবল বর্তমান জনবল)') : 'GRAND TOTAL (Existing Staff Only)',
-        '',
-        { formula: topCatTotalRows.map((rn) => `C${rn}`).join('+'), result: totalStaffCount },
-        { formula: topCatTotalRows.map((rn) => `D${rn}`).join('+'), result: num(totalBasicAll) },
-        { formula: topCatTotalRows.map((rn) => `E${rn}`).join('+'), result: num(totalSbAll) },
-        { formula: topCatTotalRows.map((rn) => `F${rn}`).join('+'), result: num(totalAllowAll) },
-        { formula: topCatTotalRows.map((rn) => `G${rn}`).join('+'), result: num(totalGrandAll) },
-    ]);
+    // Grand Total row (সর্বমোট =)
+    const tGrandRow = wsTop.addRow(['']);
+    const tgr = tGrandRow.number;
     tGrandRow.height = 24;
-    applyRowStyle(tGrandRow, {
-        fontName,
-        fontSize: 11,
+    applyRowBox(tGrandRow, {
+        fontName: ASCII_FONT,
+        fontSize: 10,
         bold: true,
         fillColor: 'FF0F172A',
         fontColor: 'FFFFFFFF',
         align: { horizontal: 'right', vertical: 'middle' },
     });
-    tGrandRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-    for (let c = 4; c <= 7; c++) tGrandRow.getCell(c).numFmt = MONEY_FMT;
+
+    setStyledText(
+        wsTop.getCell(`B${tgr}`),
+        isBijoy ? 'সর্বমোট =' : 'সর্বমোট / GRAND TOTAL =',
+        isBijoy,
+        {
+            size: 10,
+            bold: true,
+            color: 'FFFFFFFF',
+            fill: 'FF0F172A',
+            align: { horizontal: 'right', vertical: 'middle' },
+            border: true,
+        }
+    );
+
+    const grandCountCell = wsTop.getCell(`C${tgr}`);
+    grandCountCell.value = {
+        formula: topCatTotalRows.map((rn) => `C${rn}`).join('+'),
+        result: grandTotals.count,
+    };
+    grandCountCell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    grandCountCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    grandCountCell.numFmt = '#,##0';
+
+    for (const colDef of DETAIL_SUM_COLS) {
+        const cell = wsTop.getCell(`${colDef.topCol}${tgr}`);
+        cell.value = {
+            formula: topCatTotalRows.map((rn) => `${colDef.topCol}${rn}`).join('+'),
+            result: num(grandTotals[colDef.key]),
+        };
+        cell.font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.numFmt = MONEY_FMT;
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+    }
+
+    // Footer note (বিঃ দ্রঃ)
+    const noteRow = wsTop.addRow(['']);
+    const nr = noteRow.number;
+    wsTop.mergeCells(`A${nr}:V${nr}`);
+    noteRow.height = 24;
+    setStyledText(
+        wsTop.getCell(`A${nr}`),
+        isBijoy
+            ? 'বিঃ দ্রঃ কেবল বর্তমান কর্মরত জনবলের বেতন ও ভাতাদি এই ছকে অন্তর্ভুক্ত। শূন্য/প্রস্তাবিত পদের তথ্য ছক-৩.২ শীটে আলাদাভাবে প্রদর্শিত হয়েছে।'
+            : 'বিঃ দ্রঃ কেবল বর্তমান কর্মরত জনবলের বেতন ও ভাতাদি এই ছকে অন্তর্ভুক্ত। শূন্য/প্রস্তাবিত পদের তথ্য Vacant Posts 3.2 (ছক-৩.২) শীটে আলাদাভাবে প্রদর্শিত হয়েছে।',
+        isBijoy,
+        {
+            size: 9,
+            italic: true,
+            color: 'FF334155',
+            align: { horizontal: 'left', vertical: 'middle', wrapText: true },
+        }
+    );
 
     wsTop.columns = [
-        { width: 28 }, { width: 22 }, { width: 12 },
-        { width: 20 }, { width: 20 }, { width: 20 }, { width: 22 },
+        { width: 8 },  // A: SL
+        { width: 28 }, // B: Description
+        { width: 9 },  // C: Count
+        ...Array.from({ length: 19 }, () => ({ width: 14 })), // D..V
     ];
-    applyPageSetup(wsTop, 3, 0);
+    applyPageSetup(wsTop, 6, 2);
 
-    // -------------------------------------------------------------------------
+    // =========================================================================
     // Sheet 3: Vacant Posts 3.2 (ছক-৩.২)
-    // -------------------------------------------------------------------------
+    // =========================================================================
     wsVacant.mergeCells('A1:O1');
-    const vTitle = wsVacant.getCell('A1');
-    vTitle.value = isBijoy
-        ? `${unicodeToBijoy('খুলনা কৃষি বিশ্ববিদ্যালয় — শূন্য / প্রস্তাবিত পদ')} FY ${fyCode} (${unicodeToBijoy('ছক-৩.২')})`
-        : `Khulna Agricultural University — Vacant / Proposed Posts FY ${fyCode} (ছক-৩.২)`;
-    vTitle.font = { name: fontName, size: 13, bold: true, color: { argb: 'FF0F172A' } };
-    vTitle.alignment = { horizontal: 'center', vertical: 'middle' };
+    setStyledText(
+        wsVacant.getCell('A1'),
+        isBijoy
+            ? `খুলনা কৃষি বিশ্ববিদ্যালয় — শূন্য / প্রস্তাবিত পদ (${fyBn} অর্থবছর) — ছক-৩.২`
+            : `Khulna Agricultural University — Vacant / Proposed Posts FY ${fyCode} (ছক-৩.২)`,
+        isBijoy,
+        { size: 13, bold: true, align: { horizontal: 'center', vertical: 'middle' } }
+    );
     wsVacant.getRow(1).height = 26;
 
     wsVacant.mergeCells('A2:O2');
-    const vSub = wsVacant.getCell('A2');
-    vSub.value = isBijoy
-        ? unicodeToBijoy('ছক-০৩ এর বর্তমান জনবলের সারসংক্ষেপ থেকে সম্পূর্ণ আলাদা')
-        : 'Kept strictly separate from Top Table 3 (ছক-০৩) existing staff summary';
-    vSub.font = { name: fontName, size: 10, italic: true, color: { argb: 'FF475569' } };
-    vSub.alignment = { horizontal: 'center', vertical: 'middle' };
+    setStyledText(
+        wsVacant.getCell('A2'),
+        isBijoy
+            ? 'ছক-০৩ এর বর্তমান জনবলের সারসংক্ষেপ থেকে সম্পূর্ণ আলাদা'
+            : 'Kept strictly separate from Top Table 3 (ছক-০৩) existing staff summary',
+        isBijoy,
+        { size: 10, italic: true, color: 'FF475569', align: { horizontal: 'center', vertical: 'middle' } }
+    );
     wsVacant.getRow(2).height = 18;
 
     const vHeaderRow = wsVacant.addRow([
-        t('SL', 'ক্রমিক'),
-        t('Category', 'শ্রেণি'),
-        t('Sub-Category', 'উপ-শ্রেণি'),
-        t('Designation', 'পদবি'),
-        t('Grade', 'গ্রেড'),
-        t('Memo No', 'স্মারক নং'),
-        t('Ad Date/Source', 'বিজ্ঞপ্তি সূত্র'),
-        t('Expected Joining', 'সম্ভাব্য যোগদান'),
-        t('Pay Scale', 'বেতন স্কেল'),
-        t('Starting Basic', 'প্রারম্ভিক মূল বেতন'),
-        t('Posts', 'পদ সংখ্যা'),
-        t('Annual Basic', 'বার্ষিক মূল বেতন'),
-        t('Special Benefit', 'বিশেষ সুবিধা'),
-        t('Total Allowances', 'মোট ভাতা'),
-        t('Grand Total', 'সর্বমোট'),
+        lbl('SL', 'ক্রমিক'),
+        lbl('Category', 'শ্রেণি'),
+        lbl('Sub-Category', 'উপ-শ্রেণি'),
+        lbl('Designation', 'পদবি'),
+        lbl('Grade', 'গ্রেড'),
+        lbl('Memo No', 'স্মারক নং'),
+        lbl('Ad Date/Source', 'বিজ্ঞপ্তি সূত্র'),
+        lbl('Expected Joining', 'সম্ভাব্য যোগদান'),
+        lbl('Pay Scale', 'বেতন স্কেল'),
+        lbl('Starting Basic', 'প্রারম্ভিক মূল বেতন'),
+        lbl('Posts', 'পদ সংখ্যা'),
+        lbl('Annual Basic', 'বার্ষিক মূল বেতন'),
+        lbl('Special Benefit', 'বিশেষ সুবিধা'),
+        lbl('Total Allowances', 'মোট ভাতা'),
+        lbl('Grand Total', 'সর্বমোট'),
     ]);
     vHeaderRow.height = 36;
-    applyRowStyle(vHeaderRow, {
-        fontName,
+    applyRowBox(vHeaderRow, {
+        fontName: headerFontName,
         fontSize: 9,
         bold: true,
         fillColor: 'FF1E293B',
@@ -584,19 +1031,19 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
         const allowSum = Object.values(allowObj).reduce((acc, v) => acc + num(v), 0);
         const annualBasic = num(p.annual_basic_total);
         const sb = num(p.special_benefit_total);
-        const grand = annualBasic + sb + allowSum;
+        const grand = num(annualBasic + sb + allowSum);
         const nextRow = wsVacant.rowCount + 1;
 
         const row = wsVacant.addRow([
             idx + 1,
-            tx(p.category || ''),
-            tx(p.sub_category || ''),
-            tx(p.designation || ''),
+            translateCategory(p.category || '', isBijoy),
+            translateSubCategory(p.sub_category || '', isBijoy),
+            p.designation || '',
             num(p.grade_number),
-            tx(p.memo_no || ''),
-            tx(p.ad_date_source || ''),
+            p.memo_no || '',
+            p.ad_date_source || '',
             p.expected_joining_date || '',
-            tx(p.pay_scale_label || ''),
+            p.pay_scale_label || '',
             num(p.starting_basic),
             num(p.post_count),
             annualBasic,
@@ -605,27 +1052,62 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
             { formula: `L${nextRow}+M${nextRow}+N${nextRow}`, result: grand },
         ]);
         row.height = 19;
-        applyRowStyle(row, { fontName, fontSize: 9, align: { vertical: 'middle', wrapText: true } });
+        applyRowBox(row, {
+            fontName: ASCII_FONT,
+            fontSize: 9,
+            align: { vertical: 'middle', wrapText: true },
+        });
+        for (const colIdx of [2, 3, 4, 6, 7, 8, 9]) {
+            const cell = row.getCell(colIdx);
+            if (typeof cell.value === 'string' && cell.value !== '') {
+                setStyledText(cell, cell.value, isBijoy, {
+                    size: 9,
+                    align: { vertical: 'middle', wrapText: true },
+                    border: true,
+                });
+            }
+        }
         row.getCell(10).numFmt = MONEY_FMT;
         for (let c = 12; c <= 15; c++) {
+            row.getCell(c).font = { name: ASCII_FONT, size: 9, color: { argb: 'FF0F172A' } };
             row.getCell(c).numFmt = MONEY_FMT;
             row.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
         }
 
         vPostSum += num(p.post_count);
-        vBasicSum += annualBasic;
-        vSbSum += sb;
-        vAllowSum += allowSum;
-        vGrandSum += grand;
+        vBasicSum = num(vBasicSum + annualBasic);
+        vSbSum = num(vSbSum + sb);
+        vAllowSum = num(vAllowSum + allowSum);
+        vGrandSum = num(vGrandSum + grand);
     });
 
     const vEnd = wsVacant.rowCount;
-    const vTotalRow = wsVacant.addRow([
-        isBijoy ? unicodeToBijoy('মোট শূন্য / প্রস্তাবিত পদ') : 'TOTAL VACANT / PROPOSED POSTS',
-    ]);
+    const vTotalRow = wsVacant.addRow(['']);
     const vr = safeRow(vTotalRow.number);
     safeMerge(wsVacant, 'A', vr, 'J');
     vTotalRow.height = 22;
+    applyRowBox(vTotalRow, {
+        fontName: ASCII_FONT,
+        fontSize: 10,
+        bold: true,
+        fillColor: 'FF0F172A',
+        fontColor: 'FFFFFFFF',
+        align: { horizontal: 'right', vertical: 'middle' },
+    });
+    setStyledText(
+        safeCell(wsVacant, 'A', vr),
+        isBijoy ? 'মোট শূন্য / প্রস্তাবিত পদ' : 'TOTAL VACANT / PROPOSED POSTS',
+        isBijoy,
+        {
+            size: 10,
+            bold: true,
+            color: 'FFFFFFFF',
+            fill: 'FF0F172A',
+            align: { horizontal: 'left', vertical: 'middle' },
+            border: true,
+        }
+    );
+
     if (vEnd >= 4) {
         safeCell(wsVacant, 'K', vr).value = { formula: `SUM(K4:K${vEnd})`, result: vPostSum };
         safeCell(wsVacant, 'L', vr).value = { formula: `SUM(L4:L${vEnd})`, result: num(vBasicSum) };
@@ -639,24 +1121,33 @@ export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts
         safeCell(wsVacant, 'N', vr).value = 0;
         safeCell(wsVacant, 'O', vr).value = 0;
     }
-    applyRowStyle(vTotalRow, {
-        fontName,
-        fontSize: 10,
-        bold: true,
-        fillColor: 'FF0F172A',
-        fontColor: 'FFFFFFFF',
-        align: { horizontal: 'right', vertical: 'middle' },
-    });
-    safeCell(wsVacant, 'A', vr).alignment = { horizontal: 'left', vertical: 'middle' };
-    for (let c = 12; c <= 15; c++) vTotalRow.getCell(c).numFmt = MONEY_FMT;
+    for (let c = 11; c <= 15; c++) {
+        vTotalRow.getCell(c).font = { name: ASCII_FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        vTotalRow.getCell(c).alignment = { horizontal: 'right', vertical: 'middle' };
+        if (c >= 12) vTotalRow.getCell(c).numFmt = MONEY_FMT;
+    }
 
     wsVacant.columns = [
-        { width: 8 }, { width: 14 }, { width: 18 }, { width: 24 }, { width: 9 },
+        { width: 8 }, { width: 16 }, { width: 20 }, { width: 24 }, { width: 9 },
         { width: 18 }, { width: 22 }, { width: 15 }, { width: 18 }, { width: 15 },
         { width: 10 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 },
     ];
     applyPageSetup(wsVacant, 3, 0);
 
+    return wb;
+}
+
+/**
+ * Generate and download a styled, print-ready multi-sheet FY Revised Budget workbook (.xlsx)
+ * using lazy-loaded ExcelJS.
+ *
+ * @param {{ fiscalYear: Object, lines: Array, vacantPosts: Array }} payload
+ * @param {{ mode?: 'unicode' | 'bijoy' }} options
+ */
+export async function exportBudgetWorkbook({ fiscalYear, lines = [], vacantPosts = [] }, { mode = 'unicode' } = {}) {
+    const isBijoy = mode === 'bijoy';
+    const fyCode = fiscalYear?.code || '2026-27';
+    const wb = await buildBudgetWorkbook({ fiscalYear, lines, vacantPosts }, { mode });
     const buffer = await wb.xlsx.writeBuffer();
     const suffix = isBijoy ? 'Bijoy' : 'Unicode';
     triggerDownload(buffer, `KAU_Revised_Budget_FY_${fyCode}_${suffix}.xlsx`);
