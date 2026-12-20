@@ -15,13 +15,14 @@ class BudgetBulkGradeUpgrade extends Command
     protected $signature = 'budget:bulk-grade-upgrade
         {--fiscal-year= : Required fiscal year code (e.g. 2026-27)}
         {--exclude= : Comma-separated employee codes to skip (e.g. 20070,30036,30043,30073,30075)}
-        {--hra-jul-dec-mode=default : Jul–Dec HRA mode: default|preserve|fixed (default: 8757 for G10, preserve for G11/13/16/20)}
+        {--grades= : Comma-separated source grades to process (e.g. 18,19; default: all configured grades)}
+        {--hra-jul-dec-mode=default : Jul–Dec HRA mode: default|preserve|fixed (default: 8757 for G10, preserve for G11/13/16/18/19/20)}
         {--allow-decrease : Allow HRA to decrease below existing rate (default: false, safety floor enabled)}
-        {--include-overridden : Include target Grade 10/11/13/16/20 rows that already have is_overridden=true}
+        {--include-overridden : Include target Grade 10/11/13/16/18/19/20 rows that already have is_overridden=true}
         {--apply : Commit updates inside DB::transaction() and write pre-change JSON snapshot}
         {--rollback= : Restore exact pre-change row states from a snapshot JSON file}';
 
-    protected $description = 'Dry-run-first, reversible bulk Grade 10→9, 11→10, 13→11, 16→14, 20→18 budget projection updater for FY 2026-27';
+    protected $description = 'Dry-run-first, reversible bulk Grade 10→9, 11→10, 13→11, 16→14, 18→16, 19→17, 20→18 budget projection updater for FY 2026-27';
 
     private const FIXED_JUL_DEC_HRA_RATE = 8757.0;
 
@@ -58,6 +59,20 @@ class BudgetBulkGradeUpgrade extends Command
             'jan_jun_basic' => 24000.0,
             'default_jul_dec_hra' => null,
             'jan_jun_hra' => 6500.0,
+        ],
+        18 => [
+            'rule' => 'bulk_grade_18_to_16_jan_2027',
+            'target_grade' => 16,
+            'jan_jun_basic' => 24475.0,
+            'default_jul_dec_hra' => null,
+            'jan_jun_hra' => 6242.0,
+        ],
+        19 => [
+            'rule' => 'bulk_grade_19_to_17_jan_2027',
+            'target_grade' => 17,
+            'jan_jun_basic' => 24450.0,
+            'default_jul_dec_hra' => null,
+            'jan_jun_hra' => 6045.0,
         ],
         20 => [
             'rule' => 'bulk_grade_20_to_18_jan_2027',
@@ -136,11 +151,16 @@ class BudgetBulkGradeUpgrade extends Command
         $includeOverridden = (bool) $this->option('include-overridden');
         $allowDecrease = (bool) $this->option('allow-decrease');
         $excludeCodes = $this->parseExcludeCodes((string) ($this->option('exclude') ?? ''));
+        $targetGrades = $this->parseTargetGrades((string) ($this->option('grades') ?? ''));
+        if ($targetGrades === null) {
+            return self::FAILURE;
+        }
 
         $this->info(sprintf(
-            '[%s] budget:bulk-grade-upgrade | FY=%s | hra-jul-dec-mode=%s | allow-decrease=%s | include-overridden=%s | exclude=%s',
+            '[%s] budget:bulk-grade-upgrade | FY=%s | grades=%s | hra-jul-dec-mode=%s | allow-decrease=%s | include-overridden=%s | exclude=%s',
             $apply ? 'APPLY' : 'DRY-RUN',
             $fy->code,
+            implode(',', $targetGrades),
             $hraMode,
             $allowDecrease ? 'yes' : 'no',
             $includeOverridden ? 'yes' : 'no',
@@ -151,10 +171,10 @@ class BudgetBulkGradeUpgrade extends Command
             $this->warn('DRY-RUN MODE: No database writes will be performed. Pass --apply to commit.');
         }
 
-        $candidates = $this->loadTargetGradeLines($fy);
+        $candidates = $this->loadTargetGradeLines($fy, $targetGrades);
 
         $counts = [];
-        foreach (array_keys(self::GRADE_RULES) as $g) {
+        foreach ($targetGrades as $g) {
             $counts[$g] = ['matched' => 0, 'excluded' => 0, 'skipped_overridden' => 0, 'included_overridden' => 0, 'updated' => 0];
         }
 
@@ -169,7 +189,7 @@ class BudgetBulkGradeUpgrade extends Command
 
         foreach ($candidates as $candidate) {
             $grade = (int) $candidate['grade_number'];
-            if (!isset(self::GRADE_RULES[$grade])) {
+            if (!isset(self::GRADE_RULES[$grade]) || !isset($counts[$grade])) {
                 continue;
             }
 
@@ -231,7 +251,8 @@ class BudgetBulkGradeUpgrade extends Command
         $this->line('<fg=cyan;options=bold>Matched / Filtered Counts</>');
         $countRows = [];
         $totals = ['matched' => 0, 'excluded' => 0, 'skipped_overridden' => 0, 'included_overridden' => 0, 'updated' => 0];
-        foreach (self::GRADE_RULES as $g => $cfg) {
+        foreach ($targetGrades as $g) {
+            $cfg = self::GRADE_RULES[$g];
             $c = $counts[$g];
             $countRows[] = [
                 sprintf('Grade %d (→ %d)', $g, $cfg['target_grade']),
@@ -363,7 +384,7 @@ class BudgetBulkGradeUpgrade extends Command
         }
 
         // Write pre-change snapshot before committing
-        $snapshotPath = $this->writeSnapshot($fy, $hraMode, $allowDecrease, $excludeCodes, $includeOverridden, $plans, $beforeTotals, $afterTotals);
+        $snapshotPath = $this->writeSnapshot($fy, $targetGrades, $hraMode, $allowDecrease, $excludeCodes, $includeOverridden, $plans, $beforeTotals, $afterTotals);
 
         DB::transaction(function () use ($plans): void {
             foreach ($plans as $plan) {
@@ -455,11 +476,12 @@ class BudgetBulkGradeUpgrade extends Command
     }
 
     /**
-     * Load active employees in the fiscal year whose current grade is in GRADE_RULES (10, 11, 13, 16, 20).
+     * Load active employees in the fiscal year whose current grade is in $targetGrades.
      *
+     * @param  list<int>  $targetGrades
      * @return list<array{line: BudgetEmployeeLine, grade_number: int, employee_code: string, employee_name: string}>
      */
-    private function loadTargetGradeLines(BudgetFiscalYear $fy): array
+    private function loadTargetGradeLines(BudgetFiscalYear $fy, array $targetGrades): array
     {
         if (!Schema::hasTable('employee_infos') || !Schema::hasTable('payroll_groups') || !Schema::hasTable('grades')) {
             return [];
@@ -490,7 +512,7 @@ class BudgetBulkGradeUpgrade extends Command
         $lineIds = [];
         foreach ($metaRows as $r) {
             $gradeNumber = $this->parseGradeNumber($r->grade_name ?? null);
-            if ($gradeNumber !== null && isset(self::GRADE_RULES[$gradeNumber])) {
+            if ($gradeNumber !== null && isset(self::GRADE_RULES[$gradeNumber]) && in_array($gradeNumber, $targetGrades, true)) {
                 $id = (int) $r->line_id;
                 $lineIds[] = $id;
                 $matchedMeta[$id] = [
@@ -805,6 +827,7 @@ class BudgetBulkGradeUpgrade extends Command
     }
 
     /**
+     * @param  list<int>  $targetGrades
      * @param  list<string>  $excludeCodes
      * @param  list<array<string, mixed>>  $plans
      * @param  array<string, float>  $beforeTotals
@@ -812,6 +835,7 @@ class BudgetBulkGradeUpgrade extends Command
      */
     private function writeSnapshot(
         BudgetFiscalYear $fy,
+        array $targetGrades,
         string $hraMode,
         bool $allowDecrease,
         array $excludeCodes,
@@ -839,6 +863,7 @@ class BudgetBulkGradeUpgrade extends Command
             'fiscal_year_id' => (int) $fy->id,
             'fiscal_year_code' => $fy->code,
             'options' => [
+                'grades' => $targetGrades,
                 'hra_jul_dec_mode' => $hraMode,
                 'allow_decrease' => $allowDecrease,
                 'exclude' => $excludeCodes,
@@ -896,6 +921,55 @@ class BudgetBulkGradeUpgrade extends Command
             array_map('trim', explode(',', $raw)),
             static fn (string $c): bool => $c !== ''
         )));
+    }
+
+    /**
+     * @return list<int>|null
+     */
+    private function parseTargetGrades(string $raw): ?array
+    {
+        $configuredGrades = array_keys(self::GRADE_RULES);
+        if (trim($raw) === '') {
+            return $configuredGrades;
+        }
+
+        $tokens = array_values(array_filter(
+            array_map('trim', explode(',', $raw)),
+            static fn (string $t): bool => $t !== ''
+        ));
+
+        if ($tokens === []) {
+            return $configuredGrades;
+        }
+
+        $selected = [];
+        foreach ($tokens as $token) {
+            if (!ctype_digit($token)) {
+                $this->error(sprintf(
+                    "Invalid --grades value '%s'. Allowed grades: %s.",
+                    $token,
+                    implode(', ', $configuredGrades)
+                ));
+
+                return null;
+            }
+            $grade = (int) $token;
+            if (!isset(self::GRADE_RULES[$grade])) {
+                $this->error(sprintf(
+                    "Unsupported grade '%d' in --grades. Allowed grades: %s.",
+                    $grade,
+                    implode(', ', $configuredGrades)
+                ));
+
+                return null;
+            }
+            $selected[$grade] = true;
+        }
+
+        return array_values(array_filter(
+            $configuredGrades,
+            static fn (int $g): bool => isset($selected[$g])
+        ));
     }
 
     private function parseGradeNumber(?string $gradeName): ?int

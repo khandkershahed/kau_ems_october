@@ -92,12 +92,16 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
         $this->assertStringContainsString('Grade 11 (→ 10)', $output);
         $this->assertStringContainsString('Grade 13 (→ 11)', $output);
         $this->assertStringContainsString('Grade 16 (→ 14)', $output);
+        $this->assertStringContainsString('Grade 18 (→ 16)', $output);
+        $this->assertStringContainsString('Grade 19 (→ 17)', $output);
         $this->assertStringContainsString('Grade 20 (→ 18)', $output);
         $this->assertStringContainsString('20099', $output); // skipped overridden
         $this->assertStringContainsString('HRA safety floor max(existing, target) prevented downward reduction', $output);
         $this->assertStringContainsString('20033', $output);
         $this->assertStringContainsString('30121', $output);
         $this->assertStringContainsString('30018', $output);
+        $this->assertStringContainsString('40003', $output);
+        $this->assertStringContainsString('40005', $output);
         $this->assertStringContainsString('40024', $output);
 
         $this->assertEqualsWithDelta($beforeSum, (float) BudgetEmployeeLine::query()->sum('grand_total'), 0.001);
@@ -255,7 +259,7 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
         $this->assertEqualsWithDelta($lineGrade6Before->grand_total, BudgetEmployeeLine::query()->where('user_id', 7)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail()->grand_total, 0.001);
         $this->assertEqualsWithDelta($lineOtherFyBefore->grand_total, BudgetEmployeeLine::query()->where('user_id', 1)->where('budget_fiscal_year_id', $this->fy2728->id)->firstOrFail()->grand_total, 0.001);
 
-        // 11. Rollback restores exact pre-change totals across all 5 grades
+        // 11. Rollback restores exact pre-change totals across all configured grades
         $rbCode = Artisan::call('budget:bulk-grade-upgrade', [
             '--rollback' => $snapshotPath,
         ]);
@@ -319,6 +323,115 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
         $this->assertEqualsWithDelta(500000.00, $lineGrade6->annual_basic_total, 0.001);
     }
 
+    public function test_grades_filter_updates_only_grades_18_and_19_and_rolls_back_cleanly(): void
+    {
+        $initialTotalAll = round((float) BudgetEmployeeLine::query()->sum('grand_total'), 2);
+        $initialFy2627Total = round((float) BudgetEmployeeLine::query()->where('budget_fiscal_year_id', $this->fy2627->id)->sum('grand_total'), 2);
+
+        $line40002Before = BudgetEmployeeLine::query()->where('user_id', 14)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $line40003Before = BudgetEmployeeLine::query()->where('user_id', 15)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $line40004Before = BudgetEmployeeLine::query()->where('user_id', 16)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $line40005Before = BudgetEmployeeLine::query()->where('user_id', 17)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+
+        $exitCode = Artisan::call('budget:bulk-grade-upgrade', [
+            '--fiscal-year' => '2026-27',
+            '--grades' => '18,19',
+            '--apply' => true,
+        ]);
+
+        $this->assertSame(0, $exitCode);
+        $output = Artisan::output();
+        $this->assertStringContainsString('Grade 18 (→ 16)', $output);
+        $this->assertStringContainsString('Grade 19 (→ 17)', $output);
+        $this->assertStringNotContainsString('Grade 10 (→ 9)', $output);
+        $this->assertStringNotContainsString('Grade 20 (→ 18)', $output);
+        $this->assertMatchesRegularExpression('/Pre-change snapshot saved to:\s*(.+\.json)/', $output);
+        preg_match('/Pre-change snapshot saved to:\s*(.+\.json)/', $output, $m);
+        $snapshotPath = trim($m[1]);
+        $this->assertFileExists($snapshotPath);
+
+        $snapshot = json_decode((string) File::get($snapshotPath), true);
+        $this->assertSame([18, 19], $snapshot['options']['grades']);
+        $this->assertCount(4, $snapshot['rows']);
+
+        // Grade 18 (40002, existing HRA 5500 < 6242, recreation > 0):
+        // Basic: 6*12000 + 6*24475 = 218850; HRA: 6*5500 + 6*6242 = 70452
+        // Festival: 48950; Recr: 24475; Boishakh: 4895; Medical: 18000; AF: 166772; AG: 403622
+        $line40002 = BudgetEmployeeLine::query()->where('user_id', 14)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $this->assertTrue($line40002->is_overridden);
+        $this->assertEqualsWithDelta(218850.00, $line40002->annual_basic_total, 0.001);
+        $this->assertEqualsWithDelta(70452.00, $line40002->house_rent_allowance, 0.001);
+        $this->assertEqualsWithDelta(48950.00, $line40002->festival_bonus, 0.001);
+        $this->assertEqualsWithDelta(24475.00, $line40002->recreation_allowance, 0.001);
+        $this->assertEqualsWithDelta(4895.00, $line40002->bangla_new_year_allowance, 0.001);
+        $this->assertEqualsWithDelta(166772.00, $line40002->total_allowances, 0.001);
+        $this->assertEqualsWithDelta(403622.00, $line40002->grand_total, 0.001);
+        $this->assertSame('bulk_grade_18_to_16_jan_2027', $line40002->override_audit_json[0]['rule']);
+
+        // Grade 18 (40003, existing HRA 6500 > 6242 -> floor, recreation = 0):
+        // Basic: 6*12500 + 6*24475 = 221850; HRA: 6*6500 + 6*6500 = 78000
+        // Festival: 48950; Recr: 0; Boishakh: 4895; Medical: 18000; AF: 149845; AG: 389695
+        $line40003 = BudgetEmployeeLine::query()->where('user_id', 15)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $this->assertTrue($line40003->is_overridden);
+        $this->assertEqualsWithDelta(221850.00, $line40003->annual_basic_total, 0.001);
+        $this->assertEqualsWithDelta(78000.00, $line40003->house_rent_allowance, 0.001);
+        $this->assertEqualsWithDelta(0.00, $line40003->recreation_allowance, 0.001);
+        $this->assertEqualsWithDelta(389695.00, $line40003->grand_total, 0.001);
+        $this->assertNotEmpty($line40003->override_audit_json[0]['hra_floor_events']);
+
+        // Grade 19 (40004, existing HRA 5200 < 6045, recreation > 0):
+        // Basic: 6*11500 + 6*24450 = 215700; HRA: 6*5200 + 6*6045 = 67470
+        // Festival: 48900; Recr: 24450; Boishakh: 4890; Medical: 18000; AF: 163710; AG: 397410
+        $line40004 = BudgetEmployeeLine::query()->where('user_id', 16)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $this->assertTrue($line40004->is_overridden);
+        $this->assertEqualsWithDelta(215700.00, $line40004->annual_basic_total, 0.001);
+        $this->assertEqualsWithDelta(67470.00, $line40004->house_rent_allowance, 0.001);
+        $this->assertEqualsWithDelta(48900.00, $line40004->festival_bonus, 0.001);
+        $this->assertEqualsWithDelta(24450.00, $line40004->recreation_allowance, 0.001);
+        $this->assertEqualsWithDelta(4890.00, $line40004->bangla_new_year_allowance, 0.001);
+        $this->assertEqualsWithDelta(163710.00, $line40004->total_allowances, 0.001);
+        $this->assertEqualsWithDelta(397410.00, $line40004->grand_total, 0.001);
+        $this->assertSame('bulk_grade_19_to_17_jan_2027', $line40004->override_audit_json[0]['rule']);
+
+        // Grade 19 (40005, existing HRA 6300 > 6045 -> floor, recreation = 0):
+        // Basic: 6*11800 + 6*24450 = 217500; HRA: 6*6300 + 6*6300 = 75600
+        // Festival: 48900; Recr: 0; Boishakh: 4890; Medical: 18000; AF: 147390; AG: 382890
+        $line40005 = BudgetEmployeeLine::query()->where('user_id', 17)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+        $this->assertTrue($line40005->is_overridden);
+        $this->assertEqualsWithDelta(217500.00, $line40005->annual_basic_total, 0.001);
+        $this->assertEqualsWithDelta(75600.00, $line40005->house_rent_allowance, 0.001);
+        $this->assertEqualsWithDelta(0.00, $line40005->recreation_allowance, 0.001);
+        $this->assertEqualsWithDelta(382890.00, $line40005->grand_total, 0.001);
+        $this->assertNotEmpty($line40005->override_audit_json[0]['hra_floor_events']);
+
+        // Non-selected grades (10, 11, 13, 16, 20) remain completely untouched
+        foreach ([1, 2, 3, 8, 9, 10, 11, 12, 13] as $untouchedUserId) {
+            $untouched = BudgetEmployeeLine::query()->where('user_id', $untouchedUserId)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+            $this->assertFalse($untouched->is_overridden, "User {$untouchedUserId} should not be touched by --grades=18,19");
+        }
+
+        // Exact rollback restores totals and clears overrides on all 4 rows
+        $rbCode = Artisan::call('budget:bulk-grade-upgrade', [
+            '--rollback' => $snapshotPath,
+        ]);
+        $this->assertSame(0, $rbCode);
+
+        $this->assertEqualsWithDelta($initialTotalAll, round((float) BudgetEmployeeLine::query()->sum('grand_total'), 2), 0.001);
+        $this->assertEqualsWithDelta($initialFy2627Total, round((float) BudgetEmployeeLine::query()->where('budget_fiscal_year_id', $this->fy2627->id)->sum('grand_total'), 2), 0.001);
+
+        foreach ([
+            14 => $line40002Before,
+            15 => $line40003Before,
+            16 => $line40004Before,
+            17 => $line40005Before,
+        ] as $userId => $before) {
+            $restored = BudgetEmployeeLine::query()->where('user_id', $userId)->where('budget_fiscal_year_id', $this->fy2627->id)->firstOrFail();
+            $this->assertFalse($restored->is_overridden);
+            $this->assertEqualsWithDelta($before->grand_total, $restored->grand_total, 0.001);
+            $this->assertNull($restored->override_audit_json);
+        }
+    }
+
     private function buildSchema(): void
     {
         Schema::create('pay_scales', function (Blueprint $t) {
@@ -363,6 +476,8 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
             ['id' => 4, 'pay_scale_id' => 1, 'grade_name' => 'Grade 13'],
             ['id' => 5, 'pay_scale_id' => 1, 'grade_name' => 'Grade 16'],
             ['id' => 6, 'pay_scale_id' => 1, 'grade_name' => 'Grade 20'],
+            ['id' => 7, 'pay_scale_id' => 1, 'grade_name' => 'Grade 18'],
+            ['id' => 8, 'pay_scale_id' => 1, 'grade_name' => 'Grade 19'],
         ]);
         DB::table('payroll_groups')->insert([
             ['id' => 1, 'grade_id' => 1], // Grade 6
@@ -371,6 +486,8 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
             ['id' => 4, 'grade_id' => 4], // Grade 13
             ['id' => 5, 'grade_id' => 5], // Grade 16
             ['id' => 6, 'grade_id' => 6], // Grade 20
+            ['id' => 7, 'grade_id' => 7], // Grade 18
+            ['id' => 8, 'grade_id' => 8], // Grade 19
         ]);
 
         $users = [
@@ -387,6 +504,10 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
             ['id' => 11, 'name' => 'Staff 30018',   'code' => '30018', 'pg' => 5], // G16 (HRA 6800 > 6500, floor)
             ['id' => 12, 'name' => 'Staff 40001',   'code' => '40001', 'pg' => 6], // G20 (HRA 5000 < 6000)
             ['id' => 13, 'name' => 'Staff 40024',   'code' => '40024', 'pg' => 6], // G20 (HRA 6654 > 6000, floor)
+            ['id' => 14, 'name' => 'Staff 40002',   'code' => '40002', 'pg' => 7], // G18 (HRA 5500 < 6242)
+            ['id' => 15, 'name' => 'Staff 40003',   'code' => '40003', 'pg' => 7], // G18 (HRA 6500 > 6242, floor, recr=0)
+            ['id' => 16, 'name' => 'Staff 40004',   'code' => '40004', 'pg' => 8], // G19 (HRA 5200 < 6045)
+            ['id' => 17, 'name' => 'Staff 40005',   'code' => '40005', 'pg' => 8], // G19 (HRA 6300 > 6045, floor, recr=0)
         ];
 
         foreach ($users as $u) {
@@ -632,6 +753,82 @@ final class BudgetBulkGradeUpgradeTest extends TestCase
             'bangla_new_year_allowance' => 2200,
             'total_allowances' => 122048,
             'grand_total' => 272048,
+            'is_overridden' => false,
+        ]);
+
+        // User 14 (40002, Grade 18, HRA 5500/mo < 6242, recreation > 0)
+        BudgetEmployeeLine::create([
+            'budget_fiscal_year_id' => $this->fy2627->id,
+            'user_id' => 14,
+            'basic_slice_1_months' => 12,
+            'basic_slice_1_rate' => 12000,
+            'annual_basic_total' => 144000,
+            'basic_slices_json' => [['label' => 'Jul–Jun', 'months' => 12, 'rate' => 12000]],
+            'special_benefit_total' => 18000,
+            'house_rent_allowance' => 66000, // 5500/mo
+            'medical_allowance' => 18000,
+            'festival_bonus' => 24000,
+            'recreation_allowance' => 12000,
+            'bangla_new_year_allowance' => 2400,
+            'total_allowances' => 122400,
+            'grand_total' => 284400,
+            'is_overridden' => false,
+        ]);
+
+        // User 15 (40003, Grade 18, HRA 6500/mo > 6242 -> floor, recreation = 0)
+        BudgetEmployeeLine::create([
+            'budget_fiscal_year_id' => $this->fy2627->id,
+            'user_id' => 15,
+            'basic_slice_1_months' => 12,
+            'basic_slice_1_rate' => 12500,
+            'annual_basic_total' => 150000,
+            'basic_slices_json' => [['label' => 'Jul–Jun', 'months' => 12, 'rate' => 12500]],
+            'special_benefit_total' => 18000,
+            'house_rent_allowance' => 78000, // 6500/mo
+            'medical_allowance' => 18000,
+            'festival_bonus' => 25000,
+            'recreation_allowance' => 0,
+            'bangla_new_year_allowance' => 2500,
+            'total_allowances' => 123500,
+            'grand_total' => 291500,
+            'is_overridden' => false,
+        ]);
+
+        // User 16 (40004, Grade 19, HRA 5200/mo < 6045, recreation > 0)
+        BudgetEmployeeLine::create([
+            'budget_fiscal_year_id' => $this->fy2627->id,
+            'user_id' => 16,
+            'basic_slice_1_months' => 12,
+            'basic_slice_1_rate' => 11500,
+            'annual_basic_total' => 138000,
+            'basic_slices_json' => [['label' => 'Jul–Jun', 'months' => 12, 'rate' => 11500]],
+            'special_benefit_total' => 18000,
+            'house_rent_allowance' => 62400, // 5200/mo
+            'medical_allowance' => 18000,
+            'festival_bonus' => 23000,
+            'recreation_allowance' => 11500,
+            'bangla_new_year_allowance' => 2300,
+            'total_allowances' => 117200,
+            'grand_total' => 273200,
+            'is_overridden' => false,
+        ]);
+
+        // User 17 (40005, Grade 19, HRA 6300/mo > 6045 -> floor, recreation = 0)
+        BudgetEmployeeLine::create([
+            'budget_fiscal_year_id' => $this->fy2627->id,
+            'user_id' => 17,
+            'basic_slice_1_months' => 12,
+            'basic_slice_1_rate' => 11800,
+            'annual_basic_total' => 141600,
+            'basic_slices_json' => [['label' => 'Jul–Jun', 'months' => 12, 'rate' => 11800]],
+            'special_benefit_total' => 18000,
+            'house_rent_allowance' => 75600, // 6300/mo
+            'medical_allowance' => 18000,
+            'festival_bonus' => 23600,
+            'recreation_allowance' => 0,
+            'bangla_new_year_allowance' => 2360,
+            'total_allowances' => 119560,
+            'grand_total' => 279160,
             'is_overridden' => false,
         ]);
 
