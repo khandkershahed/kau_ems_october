@@ -334,9 +334,10 @@ final class MonthlySalarySetupService
                 ->keyBy('payroll_component_type_id')
             : collect();
 
-        $octoberBill = $this->octoberBillsForNovember([$userId], $year, $month)->get($userId);
+        $octoberBill = $this->octoberBillsForHouseRentFreeze([$userId], $year, $month)->get($userId);
+        $novemberBill = $this->novemberBillsForHouseRentFreeze([$userId], $year, $month)->get($userId);
 
-        return $this->computeSetupFromLoaded($userId, $profile, $types, $adjustments, $year, $month, $octoberBill);
+        return $this->computeSetupFromLoaded($userId, $profile, $types, $adjustments, $year, $month, $octoberBill, $novemberBill);
     }
 
     /**
@@ -378,7 +379,8 @@ final class MonthlySalarySetupService
             : collect();
 
         $postedBills = $this->postedBillsByUser($userIds, $year, $month);
-        $octoberBills = $this->octoberBillsForNovember(array_keys($profilesByUser), $year, $month);
+        $octoberBills = $this->octoberBillsForHouseRentFreeze(array_keys($profilesByUser), $year, $month);
+        $novemberBills = $this->novemberBillsForHouseRentFreeze(array_keys($profilesByUser), $year, $month);
         $results = [];
         foreach ($userIds as $uid) {
             if (!isset($profilesByUser[$uid])) {
@@ -390,7 +392,14 @@ final class MonthlySalarySetupService
             } else {
                 $userAdjustments = ($adjustmentsByUser->get($uid) ?? collect())->keyBy('payroll_component_type_id');
                 $setup = $this->computeSetupFromLoaded(
-                    $uid, $profilesByUser[$uid], $types, $userAdjustments, $year, $month, $octoberBills->get($uid)
+                    $uid,
+                    $profilesByUser[$uid],
+                    $types,
+                    $userAdjustments,
+                    $year,
+                    $month,
+                    $octoberBills->get($uid),
+                    $novemberBills->get($uid)
                 );
             }
 
@@ -440,7 +449,8 @@ final class MonthlySalarySetupService
         $adjustments,
         int $year,
         int $month,
-        ?SalaryGenerate $octoberBill
+        ?SalaryGenerate $octoberBill,
+        ?SalaryGenerate $novemberBill = null
     ): array {
         $retainedOn2015Scale = $this->isRetainedOn2015Scale($profile);
         $fixation = $retainedOn2015Scale ? null : $this->resolveFixation($userId, $year, $month);
@@ -459,8 +469,8 @@ final class MonthlySalarySetupService
         $profileDeds = self::safeNormalizeRows($profile->substractionObjects);
         $isMutableMonth = !SalaryGenerationGuards::isMonthLocked($year, $month);
 
-        $isNovember2026 = $year === 2026 && $month === 11;
-        $octoberAdds = $octoberBill && $is2026Scale
+        $isHouseRentFreezeMonth = self::isHouseRentFreezeMonth($year, $month);
+        $octoberAdds = $isHouseRentFreezeMonth && $octoberBill && $is2026Scale
             ? self::octoberRegularRows($octoberBill->salaryAllowanceCalcObject)
             : [];
 
@@ -513,9 +523,23 @@ final class MonthlySalarySetupService
                     $month
                 );
 
-            if ($isNovember2026 && $is2026Scale && !$hasRecurringDefault && strcasecmp($name, 'House Rent Allowance') === 0) {
+            if ($isHouseRentFreezeMonth && $is2026Scale && !$hasRecurringDefault && strcasecmp($name, 'House Rent Allowance') === 0) {
                 $octoberRow = self::matchProfileRow($octoberAdds, $typeId, $name);
-                $autoCurrent = $octoberRow['amount'] ?? $autoCurrent;
+                $octoberAmount = isset($octoberRow['amount']) && is_numeric($octoberRow['amount'])
+                    ? round((float) $octoberRow['amount'], 2)
+                    : 0.0;
+                if ($octoberAmount > 0.0) {
+                    $autoCurrent = $octoberAmount;
+                } elseif ($novemberBill !== null) {
+                    $novemberAmount = self::extractPostedRegularAmount(
+                        $novemberBill->salaryAllowanceCalcObject,
+                        $typeId,
+                        $name
+                    );
+                    if ($novemberAmount !== null) {
+                        $autoCurrent = $novemberAmount;
+                    }
+                }
             }
 
             $adj = $adjustments->get($typeId);
@@ -588,9 +612,14 @@ final class MonthlySalarySetupService
         ];
     }
 
-    private function octoberBillsForNovember(array $userIds, int $year, int $month): Collection
+    private static function isHouseRentFreezeMonth(int $year, int $month): bool
     {
-        if ($year !== 2026 || $month !== 11 || $userIds === [] || !Schema::hasTable('salary_generates')) {
+        return ($year === 2026 && $month >= 11) || ($year === 2027 && $month >= 1 && $month <= 12);
+    }
+
+    private function octoberBillsForHouseRentFreeze(array $userIds, int $year, int $month): Collection
+    {
+        if (!self::isHouseRentFreezeMonth($year, $month) || $userIds === [] || !Schema::hasTable('salary_generates')) {
             return collect();
         }
 
@@ -602,6 +631,67 @@ final class MonthlySalarySetupService
             ->groupBy('user_id')
             ->filter(fn ($bills) => $bills->count() === 1)
             ->map(fn ($bills) => $bills->first());
+    }
+
+    private function novemberBillsForHouseRentFreeze(array $userIds, int $year, int $month): Collection
+    {
+        if (!self::isHouseRentFreezeMonth($year, $month)
+            || ($year === 2026 && $month === 11)
+            || $userIds === []
+            || !Schema::hasTable('salary_generates')) {
+            return collect();
+        }
+
+        return SalaryGenerate::query()
+            ->whereIn('user_id', $userIds)
+            ->where('salaryGenerationYear', 2026)
+            ->where('monthId', 11)
+            ->get()
+            ->groupBy('user_id')
+            ->filter(fn ($bills) => $bills->count() === 1)
+            ->map(fn ($bills) => $bills->first());
+    }
+
+    private static function extractPostedRegularAmount(mixed $payload, int $typeId, string $name): ?float
+    {
+        foreach (self::decodePostedComponentRows($payload) as $row) {
+            $rowTypeId = (int) ($row['payroll_component_type_id'] ?? $row['payroll_component_type']['id'] ?? 0);
+            $rowName = trim((string) ($row['name'] ?? $row['payroll_component_type']['name'] ?? ''));
+            $matches = ($rowTypeId > 0 && $rowTypeId === $typeId)
+                || ($rowName !== '' && strcasecmp($rowName, trim($name)) === 0);
+            if (!$matches) {
+                continue;
+            }
+
+            if (array_key_exists('current_amount', $row)
+                && $row['current_amount'] !== null
+                && is_numeric($row['current_amount'])
+                && is_finite((float) $row['current_amount'])) {
+                $val = round((float) $row['current_amount'], 2);
+                return $val > 0.0 ? $val : null;
+            }
+
+            if (!empty($row['arrear_phase5'])
+                || !empty($row['arrear_snapshot_id'])
+                || !empty($row['arrear_monthly_adjustment'])
+                || !empty($row['monthly_adjustment_id'])
+                || !empty($row['arrear_rule_id'])
+                || !empty($row['manual_adjustment_id'])
+                || stripos($rowName, 'arrear') !== false) {
+                continue;
+            }
+
+            $rawAmount = $row['calculated_amount']
+                ?? (strtolower((string) ($row['calcType'] ?? 'fixed')) === 'percentage'
+                    ? null
+                    : ($row['amount'] ?? null));
+            if (is_numeric($rawAmount) && is_finite((float) $rawAmount)) {
+                $val = round((float) $rawAmount, 2);
+                return $val > 0.0 ? $val : null;
+            }
+        }
+
+        return null;
     }
 
     public static function octoberRegularRows(mixed $payload): array
