@@ -91,22 +91,13 @@ final class MonthlySalarySetupController extends Controller
             ], 422);
         }
 
-        // Explicit controller-level guard: Basic Pay manual rule_override requires a non-empty comment.
-        $typeNames = PayrollComponentType::query()->pluck('name', 'id')->all();
-        foreach ($validated['components'] as $index => $item) {
-            $typeId = (int) ($item['payroll_component_type_id'] ?? 0);
-            $typeName = (string) ($typeNames[$typeId] ?? '');
-            $isOverride = (bool) ($item['rule_override'] ?? false);
-            $comment = trim((string) ($item['comment'] ?? ''));
-
-            if ($typeName !== '' && MonthlySalarySetupService::isBasicPay($typeName) && $isOverride && $comment === '') {
-                return response()->json([
-                    'message' => 'A non-empty comment is required when manually overriding Basic Pay.',
-                    'errors' => [
-                        "components.{$index}.comment" => ['A non-empty comment is required when manually overriding Basic Pay.'],
-                    ],
-                ], 422);
-            }
+        // Explicit controller-level guard: ANY rule_override or non-zero arrear requires a note (min 3 chars).
+        $commentErrors = $this->validateMandatoryComments($validated['components'], 'components');
+        if ($commentErrors !== []) {
+            return response()->json([
+                'message' => reset($commentErrors)[0],
+                'errors' => $commentErrors,
+            ], 422);
         }
 
         try {
@@ -149,8 +140,10 @@ final class MonthlySalarySetupController extends Controller
             'components.*.current_amount' => ['nullable', 'numeric', 'min:0'],
             'components.*.arrear_amount' => ['nullable', 'numeric'],
             'components.*.rule_override' => ['nullable', 'boolean'],
+            'components.*.override_current_amount' => ['nullable', 'numeric', 'min:0'],
             'components.*.comment' => ['nullable', 'string', 'max:1000'],
             'components.*.comments' => ['nullable', 'string', 'max:1000'],
+            'components.*.recurring_note' => ['nullable', 'string', 'max:1000'],
             'monthly_components' => ['sometimes', 'array'],
             'monthly_components.*.payroll_component_type_id' => ['required', 'integer', 'min:1'],
             'monthly_components.*.arrear_amount' => ['nullable', 'numeric'],
@@ -159,18 +152,40 @@ final class MonthlySalarySetupController extends Controller
             'monthly_components.*.comment' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        // Strip any month-only fields before passing to recurring save.
+        $monthlyComponents = $validated['monthly_components'] ?? [];
+
+        $commentErrors = array_merge(
+            $this->validateMandatoryComments($validated['components'], 'components'),
+            $this->validateMandatoryComments($monthlyComponents, 'monthly_components')
+        );
+        if ($commentErrors !== []) {
+            return response()->json([
+                'message' => reset($commentErrors)[0],
+                'errors' => $commentErrors,
+            ], 422);
+        }
+
+        // Preserve scoped override flags and trimmed recurring notes; NEVER copy arrear_amount.
         $cleanComponents = array_map(static function (array $item): array {
             $payload = [
                 'payroll_component_type_id' => (int) $item['payroll_component_type_id'],
                 'calcType' => strtolower((string) ($item['calcType'] ?? 'fixed')),
             ];
-            if (array_key_exists('amount', $item) && $item['amount'] !== null) {
+            if (array_key_exists('rule_override', $item)) {
+                $payload['rule_override'] = (bool) $item['rule_override'];
+            }
+            if (array_key_exists('override_current_amount', $item) && $item['override_current_amount'] !== null) {
+                $payload['override_current_amount'] = (float) $item['override_current_amount'];
+            } elseif (array_key_exists('amount', $item) && $item['amount'] !== null) {
                 $payload['amount'] = (float) $item['amount'];
             } elseif (array_key_exists('current_amount', $item) && $item['current_amount'] !== null) {
                 $payload['current_amount'] = (float) $item['current_amount'];
             } else {
                 $payload['amount'] = 0.0;
+            }
+            $note = $item['recurring_note'] ?? $item['comment'] ?? $item['comments'] ?? null;
+            if ($note !== null) {
+                $payload['recurring_note'] = trim((string) $note);
             }
 
             return $payload;
@@ -178,7 +193,6 @@ final class MonthlySalarySetupController extends Controller
 
         $year = (int) ($validated['year'] ?? now()->year);
         $month = (int) ($validated['month'] ?? now()->month);
-        $monthlyComponents = $validated['monthly_components'] ?? [];
         $updatedBy = $request->user()?->id;
 
         try {
@@ -192,7 +206,7 @@ final class MonthlySalarySetupController extends Controller
             }
 
             $payload = DB::transaction(function () use ($user, $cleanComponents, $monthlyComponents, $year, $month, $updatedBy): array {
-                $this->setupService->saveAsRecurringDefault($user, $cleanComponents);
+                $this->setupService->saveAsRecurringDefault($user, $cleanComponents, $updatedBy);
 
                 $setup = $monthlyComponents === []
                     ? $this->setupService->getSetupForEmployee($user, $year, $month)
@@ -213,6 +227,49 @@ final class MonthlySalarySetupController extends Controller
             $payload,
             ['message' => 'Saved recurring profile defaults. Monthly adjustments stay with their original period.']
         ));
+    }
+
+    /**
+     * Validate that every component row with rule_override === true OR abs(arrear_amount) > 0
+     * includes a non-empty comment/note of at least 3 characters.
+     *
+     * @param array<int, array<string, mixed>> $components
+     * @return array<string, array<int, string>>
+     */
+    private function validateMandatoryComments(array $components, string $prefix): array
+    {
+        if ($components === []) {
+            return [];
+        }
+
+        $typeNames = PayrollComponentType::query()->pluck('name', 'id')->all();
+        $errors = [];
+
+        foreach ($components as $index => $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $typeId = (int) ($item['payroll_component_type_id'] ?? 0);
+            $typeName = (string) ($typeNames[$typeId] ?? "Component #{$typeId}");
+            $isOverride = (bool) ($item['rule_override'] ?? false);
+            $arrearAmount = is_numeric($item['arrear_amount'] ?? null)
+                ? round((float) $item['arrear_amount'], 2)
+                : 0.0;
+
+            if (!MonthlySalarySetupService::requiresComment($isOverride, $arrearAmount)) {
+                continue;
+            }
+
+            $note = (string) ($item['recurring_note'] ?? $item['comment'] ?? $item['comments'] ?? '');
+            if (!MonthlySalarySetupService::isValidComment($note)) {
+                $reason = $isOverride ? 'rule override' : 'arrear amount';
+                $errors["{$prefix}.{$index}.comment"] = [
+                    "A note of at least 3 characters is required for {$typeName} ({$reason}).",
+                ];
+            }
+        }
+
+        return $errors;
     }
 
     /**

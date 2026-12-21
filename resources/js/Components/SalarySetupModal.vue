@@ -91,17 +91,26 @@ const formatMoney = (val) => {
 };
 
 const hydrateRows = (rows = []) =>
-    rows.map((r) => ({
-        payroll_component_type_id: Number(r.payroll_component_type_id),
-        name: String(r.name || ''),
-        direction: String(r.direction || 'allowance'),
-        auto_current_amount: toNumber(r.auto_current_amount ?? r.current_amount),
-        current_amount: toNumber(r.current_amount),
-        arrear_amount: toNumber(r.arrear_amount),
-        can_override_current: r.can_override_current !== false,
-        rule_override: Boolean(r.rule_override),
-        comment: r.comment ? String(r.comment) : '',
-    }));
+    rows.map((r) => {
+        const monthComment = r.comment ? String(r.comment) : '';
+        const recurringNote = r.recurring_note ? String(r.recurring_note) : '';
+        const useRecurringFallback = monthComment.trim() === '' && recurringNote.trim() !== '';
+
+        return {
+            payroll_component_type_id: Number(r.payroll_component_type_id),
+            name: String(r.name || ''),
+            direction: String(r.direction || 'allowance'),
+            auto_current_amount: toNumber(r.auto_current_amount ?? r.current_amount),
+            current_amount: toNumber(r.current_amount),
+            arrear_amount: toNumber(r.arrear_amount),
+            can_override_current: r.can_override_current !== false,
+            rule_override: Boolean(r.rule_override),
+            comment: useRecurringFallback ? recurringNote : monthComment,
+            recurring_note: recurringNote,
+            has_recurring_default: Boolean(r.has_recurring_default),
+            comment_is_recurring_fallback: useRecurringFallback,
+        };
+    });
 
 const applyPayload = (data) => {
     isGenerated.value = Boolean(data?.is_generated);
@@ -200,14 +209,21 @@ const totals = computed(() => {
     };
 });
 
-const basicPayMissingComment = computed(() =>
-    allowances.value.some(
-        (r) =>
-            isBasicPayName(r.name) &&
-            r.rule_override &&
-            String(r.comment || '').trim() === '',
-    ),
+const rowRequiresComment = (row) =>
+    Boolean(row.rule_override) || Math.abs(toNumber(row.arrear_amount)) >= 0.005;
+
+const rowMissingComment = (row) =>
+    rowRequiresComment(row) && String(row.comment || '').trim().length < 3;
+
+const missingCommentRows = computed(() =>
+    [...allowances.value, ...deductions.value].filter((r) => rowMissingComment(r)),
 );
+
+const missingCommentMessage = computed(() => {
+    if (missingCommentRows.value.length === 0) return '';
+    const names = missingCommentRows.value.map((r) => r.name).join(', ');
+    return `A note of at least 3 characters is required for: ${names}.`;
+});
 
 const periodLabel = computed(() => {
     const m = months.find((x) => x.value === Number(selectedMonth.value));
@@ -219,7 +235,7 @@ const buildMonthlyComponents = () => [...allowances.value, ...deductions.value].
     arrear_amount: toNumber(row.arrear_amount),
     rule_override: Boolean(row.rule_override),
     override_current_amount: row.rule_override ? toNumber(row.current_amount) : null,
-    comment: String(row.comment || '').trim() || null,
+    comment: row.comment_is_recurring_fallback ? null : (String(row.comment || '').trim() || null),
 }));
 
 const handleSaveMonth = async () => {
@@ -227,9 +243,8 @@ const handleSaveMonth = async () => {
     errorMessage.value = '';
     successMessage.value = '';
 
-    if (basicPayMissingComment.value) {
-        errorMessage.value =
-            'A non-empty comment is required when manually overriding Basic Pay.';
+    if (missingCommentRows.value.length > 0) {
+        errorMessage.value = missingCommentMessage.value;
         return;
     }
 
@@ -270,10 +285,9 @@ const handleSaveMonth = async () => {
 const handleSaveRecurring = async (event) => {
     if (cannotSave.value || !props.userId) return;
 
-    if (basicPayMissingComment.value) {
+    if (missingCommentRows.value.length > 0) {
         successMessage.value = '';
-        errorMessage.value =
-            'A non-empty comment is required when manually overriding Basic Pay.';
+        errorMessage.value = missingCommentMessage.value;
         return;
     }
 
@@ -285,7 +299,7 @@ const handleSaveRecurring = async (event) => {
             target: dialog,
             keydownListenerCapture: true,
             title: 'Save as Recurring Default?',
-            text: 'Save the Current amounts as recurring defaults and save arrears, rule overrides, and comments for the selected month.',
+            text: 'Only checked Rule Over components will be saved as recurring defaults with their notes. Untouched components stay untouched and arrears remain strictly month-scoped.',
             icon: 'question',
             showCancelButton: true,
             confirmButtonText: 'Yes, Save Recurring Default',
@@ -300,6 +314,9 @@ const handleSaveRecurring = async (event) => {
         const components = [...allowances.value, ...deductions.value].map((row) => ({
             payroll_component_type_id: row.payroll_component_type_id,
             current_amount: toNumber(row.current_amount),
+            rule_override: Boolean(row.rule_override),
+            override_current_amount: row.rule_override ? toNumber(row.current_amount) : null,
+            recurring_note: row.rule_override ? (String(row.comment || '').trim() || null) : null,
         }));
         const { data } = await axios.post(
             route('monthly-salary-setup.save-recurring', { user: props.userId }, false),
@@ -562,22 +579,33 @@ const closeModal = () => {
                                             />
                                         </td>
                                         <td class="px-3 py-1.5">
-                                            <input
-                                                v-model="row.comment"
-                                                type="text"
-                                                :disabled="isReadOnly || isSaving"
-                                                :placeholder="
-                                                    isBasicPayName(row.name) && row.rule_override
-                                                        ? 'Required: reason for Basic Pay override'
-                                                        : 'Optional note...'
-                                                "
-                                                :class="[
-                                                    'w-full rounded border px-2 py-1 text-xs focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:bg-gray-900 dark:disabled:bg-gray-800',
-                                                    isBasicPayName(row.name) && row.rule_override && !String(row.comment || '').trim()
-                                                        ? 'border-rose-500 bg-rose-50/50 placeholder-rose-500 focus:border-rose-500 dark:border-rose-500 dark:bg-rose-950/30'
-                                                        : 'border-gray-300 focus:border-indigo-500 dark:border-gray-600',
-                                                ]"
-                                            />
+                                            <div class="flex items-center gap-1.5">
+                                                <input
+                                                    v-model="row.comment"
+                                                    type="text"
+                                                    :disabled="isReadOnly || isSaving"
+                                                    :required="rowRequiresComment(row)"
+                                                    @input="row.comment_is_recurring_fallback = false"
+                                                    :placeholder="
+                                                        rowRequiresComment(row)
+                                                            ? 'Note required...'
+                                                            : 'Optional note...'
+                                                    "
+                                                    :class="[
+                                                        'w-full rounded border px-2 py-1 text-xs focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:bg-gray-900 dark:disabled:bg-gray-800',
+                                                        rowMissingComment(row)
+                                                            ? 'border-rose-500 bg-rose-50/50 placeholder-rose-500 focus:border-rose-500 dark:border-rose-500 dark:bg-rose-950/30'
+                                                            : 'border-gray-300 focus:border-indigo-500 dark:border-gray-600',
+                                                    ]"
+                                                />
+                                                <span
+                                                    v-if="row.comment_is_recurring_fallback"
+                                                    class="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-200"
+                                                    title="Saved recurring note from employee profile"
+                                                >
+                                                    Recurring
+                                                </span>
+                                            </div>
                                         </td>
                                     </tr>
                                 </tbody>
@@ -653,13 +681,33 @@ const closeModal = () => {
                                             />
                                         </td>
                                         <td class="px-3 py-1.5">
-                                            <input
-                                                v-model="row.comment"
-                                                type="text"
-                                                :disabled="isReadOnly || isSaving"
-                                                placeholder="Optional note (e.g. GPF refund)..."
-                                                class="w-full rounded border border-gray-300 px-2 py-1 text-xs focus:border-indigo-500 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-600 dark:bg-gray-900 dark:disabled:bg-gray-800"
-                                            />
+                                            <div class="flex items-center gap-1.5">
+                                                <input
+                                                    v-model="row.comment"
+                                                    type="text"
+                                                    :disabled="isReadOnly || isSaving"
+                                                    :required="rowRequiresComment(row)"
+                                                    @input="row.comment_is_recurring_fallback = false"
+                                                    :placeholder="
+                                                        rowRequiresComment(row)
+                                                            ? 'Note required...'
+                                                            : 'Optional note (e.g. GPF refund)...'
+                                                    "
+                                                    :class="[
+                                                        'w-full rounded border px-2 py-1 text-xs focus:ring-indigo-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:bg-gray-900 dark:disabled:bg-gray-800',
+                                                        rowMissingComment(row)
+                                                            ? 'border-rose-500 bg-rose-50/50 placeholder-rose-500 focus:border-rose-500 dark:border-rose-500 dark:bg-rose-950/30'
+                                                            : 'border-gray-300 focus:border-indigo-500 dark:border-gray-600',
+                                                    ]"
+                                                />
+                                                <span
+                                                    v-if="row.comment_is_recurring_fallback"
+                                                    class="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-200"
+                                                    title="Saved recurring note from employee profile"
+                                                >
+                                                    Recurring
+                                                </span>
+                                            </div>
                                         </td>
                                     </tr>
                                 </tbody>

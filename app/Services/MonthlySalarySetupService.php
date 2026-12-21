@@ -250,6 +250,8 @@ final class MonthlySalarySetupService
                     'rule_override' => false,
                     'override_current_amount' => null,
                     'comment' => $comment,
+                    'recurring_note' => null,
+                    'has_recurring_default' => false,
                 ];
                 $regularCents += $cCents;
                 $arrearCents += $aCents;
@@ -551,6 +553,9 @@ final class MonthlySalarySetupService
             $arrearAmount = round((float) ($adj?->arrear_amount ?? 0.0), 2);
             $totalAmount = round($currentAmount + $arrearAmount, 2);
             $comment = $adj?->comment;
+            $recurringNote = isset($profileRow['recurring_note']) && trim((string) $profileRow['recurring_note']) !== ''
+                ? trim((string) $profileRow['recurring_note'])
+                : null;
 
             $row = [
                 'payroll_component_type_id' => $typeId,
@@ -564,6 +569,8 @@ final class MonthlySalarySetupService
                 'rule_override' => $ruleOverride,
                 'override_current_amount' => $overrideAmount,
                 'comment' => $comment,
+                'recurring_note' => $recurringNote,
+                'has_recurring_default' => ($profileRow['recurring_default'] ?? false) === true,
             ];
 
             $currentCents = $this->toCents($currentAmount);
@@ -714,6 +721,16 @@ final class MonthlySalarySetupService
         return $regular;
     }
 
+    public static function requiresComment(bool $ruleOverride, float $arrearAmount): bool
+    {
+        return $ruleOverride || abs($arrearAmount) >= 0.005;
+    }
+
+    public static function isValidComment(?string $comment): bool
+    {
+        return mb_strlen(trim((string) $comment)) >= 3;
+    }
+
     /**
      * Persist month-scoped arrears and/or rule overrides for a single (year, month).
      * Never mutates recurring employee_infos defaults.
@@ -771,8 +788,9 @@ final class MonthlySalarySetupService
                 $comment = null;
             }
 
-            if (self::isBasicPay($typeName) && $ruleOverride && $comment === null) {
-                throw new DomainException('A non-empty comment is required when manually overriding Basic Pay.');
+            if (self::requiresComment($ruleOverride, $arrearAmount) && !self::isValidComment($comment)) {
+                $reasonLabel = $ruleOverride ? 'rule override' : 'arrear amount';
+                throw new DomainException("A comment of at least 3 characters is required for {$typeName} ({$reasonLabel}).");
             }
 
             $validated[$typeId] = [
@@ -833,18 +851,33 @@ final class MonthlySalarySetupService
     }
 
     /**
-     * Explicitly update recurring employee_infos JSON defaults.
-     * NEVER copies arrear_amount, rule_override, override_current_amount, or comment.
+     * Scoped update of recurring employee_infos JSON defaults.
+     * ONLY components explicitly flagged with rule_override === true are stamped with recurring_default: true.
+     * Previously recurring components explicitly sent with rule_override === false have their recurring flags cleared.
+     * Untouched components are preserved verbatim. NEVER copies arrear_amount.
+     * Always writes a before/after audit record to salary_setup_default_audit_events when the table exists.
      *
      * @param array<int, array<string, mixed>> $components
      */
-    public function saveAsRecurringDefault(User $user, array $components): EmployeeInfo
-    {
+    public function saveAsRecurringDefault(
+        User $user,
+        array $components,
+        ?int $actorId = null,
+        ?string $auditReason = null
+    ): EmployeeInfo {
         $profile = $this->loadProfile($user);
         $typeNames = PayrollComponentType::query()->pluck('name', 'id')->all();
 
-        $additions = [];
-        $deductions = [];
+        $existingAdds = self::safeNormalizeRows($profile->additionObjects);
+        $existingDeds = self::safeNormalizeRows($profile->substractionObjects);
+        $beforeComponents = [
+            'additions' => $existingAdds,
+            'deductions' => $existingDeds,
+        ];
+
+        $updatedAdds = $existingAdds;
+        $updatedDeds = $existingDeds;
+        $changedSummaries = [];
 
         foreach ($components as $item) {
             if (!is_array($item)) {
@@ -854,57 +887,129 @@ final class MonthlySalarySetupService
             if ($typeId <= 0 || !isset($typeNames[$typeId])) {
                 throw new DomainException('Unknown payroll_component_type_id: ' . $typeId);
             }
+
             $name = (string) $typeNames[$typeId];
             $direction = self::classifyDirection($name);
-            $calcType = strtolower((string) ($item['calcType'] ?? 'fixed'));
-            if (!in_array($calcType, ['fixed', 'percentage'], true)) {
-                throw new DomainException('Invalid calcType for ' . $name);
+            $hasRuleOverrideKey = array_key_exists('rule_override', $item);
+            $isRuleOverride = (bool) ($item['rule_override'] ?? false);
+
+            // Never persist arrears into recurring defaults.
+            $rawArrear = $item['arrear_amount'] ?? 0.0;
+            $arrearAmount = is_numeric($rawArrear) && is_finite((float) $rawArrear)
+                ? round((float) $rawArrear, 2)
+                : 0.0;
+
+            $rawNote = $item['recurring_note'] ?? $item['comment'] ?? $item['comments'] ?? null;
+            $note = $rawNote !== null ? trim((string) $rawNote) : '';
+
+            if (self::requiresComment($isRuleOverride, $arrearAmount) && !self::isValidComment($note)) {
+                $reasonLabel = $isRuleOverride ? 'rule override' : 'arrear amount';
+                throw new DomainException("A comment of at least 3 characters is required for {$name} ({$reasonLabel}).");
             }
 
-            $rawAmount = $item['amount'] ?? $item['current_amount'] ?? 0.0;
-            if (!is_numeric($rawAmount) || !is_finite((float) $rawAmount) || (float) $rawAmount < 0) {
-                throw new DomainException('Invalid recurring amount for ' . $name);
+            $targetList = &$updatedAdds;
+            if ($direction !== 'allowance') {
+                $targetList = &$updatedDeds;
             }
-            $amount = round((float) $rawAmount, 2);
+            $existingIdx = self::findRowIndex($targetList, $typeId, $name);
+            $existingRow = $existingIdx !== null ? $targetList[$existingIdx] : null;
 
-            $isGpf = SalaryCalculationService::isGpf(['name' => $name]);
-            if ($isGpf) {
-                $exempt = $this->isGpfExempt($profile);
-                $calcType = $exempt ? 'fixed' : 'percentage';
-                $amount = $exempt ? 0.0 : 10.0;
-            } elseif (self::isRevenueStamp($name)) {
-                $calcType = 'fixed';
-                $amount = 10.0;
+            if ($isRuleOverride) {
+                if (self::isStatutoryDeduction($name)) {
+                    unset($targetList);
+                    continue;
+                }
+
+                $calcType = strtolower((string) ($item['calcType'] ?? ($existingRow['calcType'] ?? 'fixed')));
+                if (!in_array($calcType, ['fixed', 'percentage'], true)) {
+                    throw new DomainException('Invalid calcType for ' . $name);
+                }
+
+                $rawAmount = $item['override_current_amount'] ?? $item['amount'] ?? $item['current_amount'] ?? null;
+                if (!is_numeric($rawAmount) || !is_finite((float) $rawAmount) || (float) $rawAmount < 0) {
+                    throw new DomainException('Invalid recurring amount for ' . $name);
+                }
+                $amount = round((float) $rawAmount, 2);
+
+                if (self::isBasicPay($name) && $amount <= 0.0) {
+                    throw new DomainException('Basic Pay override amount must be greater than zero.');
+                }
+
+                $entry = [
+                    'payroll_component_type_id' => $typeId,
+                    'name' => $name,
+                    'calcType' => $calcType,
+                    'amount' => $amount,
+                    'recurring_default' => true,
+                    'recurring_note' => $note,
+                ];
+
+                if ($existingIdx !== null) {
+                    $targetList[$existingIdx] = $entry;
+                } else {
+                    $targetList[] = $entry;
+                }
+                $changedSummaries[] = "{$name} ({$amount})";
+            } elseif ($hasRuleOverrideKey && $existingIdx !== null && ($existingRow['recurring_default'] ?? false) === true) {
+                // Explicitly unchecked a previously recurring component: clear recurring flags.
+                unset($targetList[$existingIdx]['recurring_default'], $targetList[$existingIdx]['recurring_note']);
+                $keepZero = self::isBasicPay($name)
+                    || self::isSpecialBenefit($name)
+                    || strcasecmp($name, 'House Rent Allowance') === 0;
+                if (!$keepZero && abs((float) ($targetList[$existingIdx]['amount'] ?? 0.0)) < 0.005) {
+                    array_splice($targetList, $existingIdx, 1);
+                }
+                $changedSummaries[] = "Cleared {$name}";
             }
 
-            $keepZero = $isGpf || self::isBasicPay($name) || self::isSpecialBenefit($name)
-                || strcasecmp($name, 'House Rent Allowance') === 0;
-            if ($amount <= 0.0 && !$keepZero) {
-                continue;
-            }
+            unset($targetList);
+        }
 
-            $entry = [
-                'payroll_component_type_id' => $typeId,
-                'name' => $name,
-                'calcType' => $calcType,
-                'amount' => $amount,
-            ];
-            if (!self::isStatutoryDeduction($name)) {
-                $entry['recurring_default'] = true;
-            }
+        $afterComponents = [
+            'additions' => array_values($updatedAdds),
+            'deductions' => array_values($updatedDeds),
+        ];
 
-            if ($direction === 'allowance') {
-                $additions[] = $entry;
-            } else {
-                $deductions[] = $entry;
+        $profile->additionObjects = $afterComponents['additions'];
+        $profile->substractionObjects = $afterComponents['deductions'];
+        $profile->save();
+
+        if (Schema::hasTable('salary_setup_default_audit_events')) {
+            $reasonText = $auditReason !== null && trim($auditReason) !== ''
+                ? trim($auditReason)
+                : ($changedSummaries !== []
+                    ? 'Scoped recurring update: ' . implode(', ', $changedSummaries)
+                    : 'Scoped recurring default save (no recurring flags changed)');
+
+            DB::table('salary_setup_default_audit_events')->insert([
+                'user_id' => (int) $user->id,
+                'actor_id' => $actorId,
+                'before_components' => json_encode($beforeComponents),
+                'after_components' => json_encode($afterComponents),
+                'reason' => mb_substr($reasonText, 0, 500),
+                'created_at' => now(),
+            ]);
+        }
+
+        return $profile->fresh();
+    }
+
+    /** @param array<int, array<string, mixed>> $rows */
+    private static function findRowIndex(array $rows, int $typeId, string $name): ?int
+    {
+        foreach ($rows as $idx => $row) {
+            $rowTypeId = (int) ($row['payroll_component_type_id'] ?? $row['payroll_component_type']['id'] ?? 0);
+            if ($rowTypeId > 0 && $rowTypeId === $typeId) {
+                return (int) $idx;
+            }
+        }
+        foreach ($rows as $idx => $row) {
+            if (strcasecmp(trim((string) ($row['name'] ?? '')), trim($name)) === 0) {
+                return (int) $idx;
             }
         }
 
-        $profile->additionObjects = $additions;
-        $profile->substractionObjects = $deductions;
-        $profile->save();
-
-        return $profile->fresh();
+        return null;
     }
 
     private static function isStatutoryDeduction(string $name): bool
