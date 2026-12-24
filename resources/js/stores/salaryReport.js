@@ -194,41 +194,63 @@ export const useSalaryReportStore = defineStore('salaryReport', {
                 return records;
             }
 
-            // Category ascending, then grade ascending.
-            // numeric: true handles values such as Grade 2 before Grade 10.
+            // Mirror server-side App\Support\PayrollReportSorter:
+            //  0: Vice Chancellor (strict match; excludes PA/PS/Acting/Assistant/Deputy/Pro-VC)
+            //  1: Treasurer (strict match)
+            //  2: All other employees
+            // Then numeric grade ascending (missing/unparseable = 999), then employee_code, name, user_id/id.
+            const normalizeDesignation = (value) => String(value ?? '')
+                .toLowerCase()
+                .trim()
+                .replace(/[^a-z0-9]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+            const protocolPriority = (designation) => {
+                const normalized = normalizeDesignation(designation);
+                if (!normalized) return 2;
+                if (/^(?:vice\s+chancellor|v\s+c|vc)$/.test(normalized)) return 0;
+                if (/^treasurer$/.test(normalized)) return 1;
+                return 2;
+            };
+
+            const extractGradeNumber = (grade) => {
+                const match = String(grade ?? '').trim().match(/\d+/);
+                if (!match) return 999;
+                const parsed = Number.parseInt(match[0], 10);
+                return Number.isFinite(parsed) && parsed > 0 ? parsed : 999;
+            };
+
             return [...records].sort((a, b) => {
-                const categoryA = String(a.user_category ?? '').trim();
-                const categoryB = String(b.user_category ?? '').trim();
-
-                const categoryComparison = categoryA.localeCompare(
-                    categoryB,
-                    undefined,
-                    { numeric: true, sensitivity: 'base' }
-                );
-
-                if (categoryComparison !== 0) {
-                    return categoryComparison;
+                const priorityDiff = protocolPriority(a.designation) - protocolPriority(b.designation);
+                if (priorityDiff !== 0) {
+                    return priorityDiff;
                 }
 
-                const gradeA = String(a.grade ?? '').trim();
-                const gradeB = String(b.grade ?? '').trim();
-
-                const gradeComparison = gradeA.localeCompare(
-                    gradeB,
-                    undefined,
-                    { numeric: true, sensitivity: 'base' }
-                );
-
-                if (gradeComparison !== 0) {
-                    return gradeComparison;
+                const gradeDiff = extractGradeNumber(a.grade) - extractGradeNumber(b.grade);
+                if (gradeDiff !== 0) {
+                    return gradeDiff;
                 }
 
-                // Deterministic ordering when category and grade are equal.
-                return String(a.employee_code ?? '').localeCompare(
+                const codeDiff = String(a.employee_code ?? '').localeCompare(
                     String(b.employee_code ?? ''),
                     undefined,
                     { numeric: true, sensitivity: 'base' }
                 );
+                if (codeDiff !== 0) {
+                    return codeDiff;
+                }
+
+                const nameDiff = String(a.name ?? '').localeCompare(
+                    String(b.name ?? ''),
+                    undefined,
+                    { sensitivity: 'base' }
+                );
+                if (nameDiff !== 0) {
+                    return nameDiff;
+                }
+
+                return (Number(a.user_id ?? a.id ?? 0) || 0) - (Number(b.user_id ?? b.id ?? 0) || 0);
             });
         },
 

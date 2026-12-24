@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\UserCategory;
 use App\Services\MonthlySalarySetupService;
 use App\Services\SalaryGenerationGuards;
+use App\Support\PayrollReportSorter;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -93,6 +94,9 @@ class SalaryReportController extends Controller
             $exclusions = [];
             $reportRows = $this->transformUsers($matchedUsers, $monthId, $year, $reportType, $exclusions, $useProvisionalSetupPreview);
             $filteredRows = $this->filterReportAmounts($reportRows, $amountFilters);
+            if (in_array($reportType, ['Bank Advice', 'Provisional Bank Advice', 'Bonus Bank Advice'], true)) {
+                $filteredRows = PayrollReportSorter::sort($filteredRows);
+            }
             $counts = [
                 'matching_employees' => $matchedUsers->count(),
                 'report_ready_employees' => $filteredRows->count(),
